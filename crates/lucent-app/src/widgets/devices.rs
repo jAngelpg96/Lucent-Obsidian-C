@@ -49,6 +49,15 @@ pub fn ring_color(pct: f64, charging: bool) -> lucent_render::Rgba {
     }
 }
 
+/// Rings a tile `w` wide shows, of diameter `d`: two in one square, unless it is too narrow (a left / right bar).
+fn slots(span: Span, w: f32, d: f32) -> usize {
+    match span {
+        Span::Three => 3,
+        _ if w >= 2.0 * d + 6.0 => 2,
+        _ => 1,
+    }
+}
+
 struct Devices;
 
 /// « 70% », « ~70% » when the device only tells a rough level.
@@ -100,13 +109,8 @@ impl DockWidget for Devices {
             ui.toggle_flyout = true;
         }
         let list: Vec<&Value> = ui.cx.data.get("batteries").as_array().into_iter().flatten().filter(|d| num(d, "battery").is_some() || flag(d, "charging")).collect();
-        let slots = match span {
-            Span::Three => 3,
-            Span::Two => 2,
-            _ => 1,
-        };
-        let shown = list.len().clamp(1, slots);
         let d = r[3] - 6.0;
+        let shown = list.len().clamp(1, slots(span, r[2], d));
         let cy = r[1] + r[3] / 2.0;
         if list.is_empty() && span != Span::One {
             // Wide and empty: the dim ring, then why.
@@ -118,11 +122,12 @@ impl DockWidget for Devices {
             ui.label(&none, size, 500, ui.at(r, d + 14.0, w), w, cy, Align::Start, faint);
             return;
         }
-        let step = r[2] / shown as f32;
+        // The same space between the rings as at both ends.
+        let gap = (r[2] - d * shown as f32) / (shown + 1) as f32;
         for i in 0..shown {
             // Reading order: the first device at the reading start.
             let k = if ui.rtl() { shown - 1 - i } else { i };
-            let c = (r[0] + step * (k as f32 + 0.5), cy);
+            let c = (r[0] + gap * (k + 1) as f32 + d * (k as f32 + 0.5), cy);
             Self::ring(ui, c, d, list.get(i).copied());
         }
     }
@@ -198,6 +203,18 @@ impl DockWidget for Devices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_square_shows_two_devices() {
+        use crate::widgets::{SIDE_TILE, span_width, tile_height, unit};
+        for size in ["xs", "compact", "medium", "large", "medium/12"].map(crate::ui::theme::size) {
+            let d = tile_height(&size) - 6.0;
+            assert_eq!(slots(Span::One, unit(&size), d), 2, "bar of {}", size.height);
+            assert_eq!(slots(Span::Two, span_width(&size, Span::Two), d), 2);
+            assert_eq!(slots(Span::Three, span_width(&size, Span::Three), d), 3);
+        }
+        assert_eq!(slots(Span::One, SIDE_TILE, 34.0), 1, "side bar");
+    }
 
     #[test]
     fn every_kind_has_a_glyph_and_the_ring_warns_when_low() {
