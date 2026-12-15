@@ -256,7 +256,7 @@ export const ko: Dictionary = {
   "widget.apps.name": "고정 및 실행 중인 앱",
   "widget.apps.desc": "작업 표시줄 고정 앱과 열린 창, 포커스 점 표시",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "세션, 주간, Opus 사용 한도",
+  "widget.claude.desc": "세션 및 주간 사용 한도",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Codex/ChatGPT 5시간 및 주간 한도",
   "widget.gemini.name": "Gemini",

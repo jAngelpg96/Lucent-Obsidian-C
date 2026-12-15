@@ -256,7 +256,7 @@ export const tr: Dictionary = {
   "widget.apps.name": "Sabitlenmiş ve açık uygulamalar",
   "widget.apps.desc": "Görev çubuğu sabitlemeleri ve odak noktalı açık pencereler",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "Oturum, haftalık ve Opus kullanım sınırları",
+  "widget.claude.desc": "Oturum ve haftalık kullanım sınırları",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Codex/ChatGPT 5 saatlik ve haftalık sınırları",
   "widget.gemini.name": "Gemini",

@@ -256,7 +256,7 @@ export const it: Dictionary = {
   "widget.apps.name": "App aggiunte e aperte",
   "widget.apps.desc": "App fissate e finestre aperte con indicatori di focus",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "Limiti di sessione, settimanali e di Opus",
+  "widget.claude.desc": "Limiti di sessione e settimanali",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Limiti di 5 ore e settimanali di Codex/ChatGPT",
   "widget.gemini.name": "Gemini",

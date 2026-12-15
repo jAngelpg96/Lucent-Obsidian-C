@@ -256,7 +256,7 @@ export const ja: Dictionary = {
   "widget.apps.name": "ピン留め・実行中のアプリ",
   "widget.apps.desc": "タスクバーのピン留めと開いているウィンドウ(フォーカスドット付き)",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "セッション・週間・Opus の利用上限",
+  "widget.claude.desc": "セッション・週間の利用上限",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Codex/ChatGPT の5時間・週間の上限",
   "widget.gemini.name": "Gemini",

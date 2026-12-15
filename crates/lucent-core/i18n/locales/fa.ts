@@ -256,7 +256,7 @@ export const fa: Dictionary = {
   "widget.apps.name": "برنامه‌های سنجاق‌شده و در حال اجرا",
   "widget.apps.desc": "سنجاق‌های نوار وظیفه و پنجره‌های باز با نقطه فوکوس",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "محدودیت‌های جلسه، هفتگی و Opus",
+  "widget.claude.desc": "محدودیت‌های جلسه و هفتگی",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "محدودیت‌های ۵ ساعته و هفتگی Codex/ChatGPT",
   "widget.gemini.name": "Gemini",

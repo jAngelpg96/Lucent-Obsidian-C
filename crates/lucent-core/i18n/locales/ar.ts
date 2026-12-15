@@ -256,7 +256,7 @@ export const ar: Dictionary = {
   "widget.apps.name": "التطبيقات المثبتة والمفتوحة",
   "widget.apps.desc": "تثبيتات شريط المهام والنوافذ المفتوحة مع نقاط التركيز",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "حدود الجلسة والأسبوع وOpus",
+  "widget.claude.desc": "حدود الجلسة والأسبوع",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "حدود Codex/ChatGPT لخمس ساعات وللأسبوع",
   "widget.gemini.name": "Gemini",

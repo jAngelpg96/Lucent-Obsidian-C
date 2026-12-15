@@ -256,7 +256,7 @@ export const pl: Dictionary = {
   "widget.apps.name": "Przypięte i otwarte aplikacje",
   "widget.apps.desc": "Przypięte ikony i otwarte okna ze wskaźnikami fokusu",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "Limity sesji, tygodniowe i Opus",
+  "widget.claude.desc": "Limity sesji i tygodniowe",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "5-godzinne i tygodniowe limity Codex/ChatGPT",
   "widget.gemini.name": "Gemini",

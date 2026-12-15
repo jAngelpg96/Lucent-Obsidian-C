@@ -256,7 +256,7 @@ export const nl: Dictionary = {
   "widget.apps.name": "Vastgemaakte en actieve apps",
   "widget.apps.desc": "Vastgemaakte taakbalk-apps en open vensters met focusstippen",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "Gebruikslimieten per sessie, per week en voor Opus",
+  "widget.claude.desc": "Gebruikslimieten per sessie en per week",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Limieten van Codex/ChatGPT per 5 uur en per week",
   "widget.gemini.name": "Gemini",

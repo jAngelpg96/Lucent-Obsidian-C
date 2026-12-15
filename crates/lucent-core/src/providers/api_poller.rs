@@ -137,16 +137,15 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 // AI usage
 // ---------------------------------------------------------------------------------------------
 
+/// The session and weekly limits. No Opus row: it has no limit of its own any more, and the answer without one showed 0 %.
 fn parse_claude_usage(v: &Value) -> Value {
     let mut tiers = Vec::new();
-    for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly"), ("seven_day_opus", "Opus")] {
+    for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly")] {
         if let Some(t) = v.get(key).filter(|t| !t.is_null()) {
             let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
             let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
             let window = if key == "five_hour" { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
             tiers.push(tier(key, label, pct, resets, Some(window)));
-        } else if key == "seven_day_opus" {
-            tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
         }
     }
     json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
@@ -1177,7 +1176,6 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
         "claude" => json!({ "provider": "Claude", "plan": "Max", "tiers": [
             tier("five_hour", "Session", 46.0 + 20.0 * wave(3600.0, 0.3), sim_reset(2), Some(18000.0)),
             tier("seven_day", "Weekly", 86.0 + 3.0 * wave(7200.0, 1.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
-            tier("seven_day_opus", "Opus", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
         ]}),
         "chatgpt" => json!({ "provider": "ChatGPT", "plan": "plus", "tiers": [
             tier("primary_window", "5h", 38.0 + 15.0 * wave(2400.0, 0.0), sim_reset(3), Some(18000.0)),
@@ -1360,6 +1358,19 @@ pub async fn run(app: HostRef) {
                 refresh(&app, "weather").await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod claude_tests {
+    use super::*;
+
+    #[test]
+    fn claude_shows_its_session_and_weekly_limits_only() {
+        let keys = |v: Value| parse_claude_usage(&v)["tiers"].as_array().unwrap().iter().map(|t| t["key"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let (s, w) = (json!({ "utilization": 32.0, "resets_at": "2026-12-15T18:12:00Z" }), json!({ "utilization": 12.0 }));
+        assert_eq!(keys(json!({ "five_hour": s, "seven_day": w, "seven_day_opus": null })), ["five_hour", "seven_day"]);
+        assert_eq!(keys(json!({ "five_hour": s, "seven_day": w, "seven_day_opus": w })), ["five_hour", "seven_day"]);
     }
 }
 

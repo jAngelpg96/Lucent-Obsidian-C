@@ -256,7 +256,7 @@ export const ru: Dictionary = {
   "widget.apps.name": "Закреплённые и открытые",
   "widget.apps.desc": "Закреплённые приложения и открытые окна с точками фокуса",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "Лимиты сессии, недели и Opus",
+  "widget.claude.desc": "Лимиты сессии и недели",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "5-часовые и недельные лимиты Codex/ChatGPT",
   "widget.gemini.name": "Gemini",

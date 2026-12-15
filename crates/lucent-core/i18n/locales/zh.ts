@@ -256,7 +256,7 @@ export const zh: Dictionary = {
   "widget.apps.name": "已固定和运行的应用",
   "widget.apps.desc": "任务栏固定项和打开的窗口，带焦点圆点",
   "widget.claude.name": "Claude",
-  "widget.claude.desc": "会话、每周和 Opus 用量上限",
+  "widget.claude.desc": "会话和每周用量上限",
   "widget.chatgpt.name": "ChatGPT",
   "widget.chatgpt.desc": "Codex/ChatGPT 5 小时和每周上限",
   "widget.gemini.name": "Gemini",
