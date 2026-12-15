@@ -1280,12 +1280,13 @@ mod tests {
     #[test]
     #[ignore]
     fn live_package_is_ended_as_a_whole() {
-        let Ok(pid) = apps_enum::activate_packaged_on_sta("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") else {
+        let Ok(_) = apps_enum::activate_packaged_on_sta("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") else {
             println!("no Store app to try on this machine");
             return;
         };
         std::thread::sleep(Duration::from_secs(4));
-        let name = package_of(pid).expect("it has a package");
+        // Not the started process: with one already open, it hands over and ends.
+        let name = processes().into_iter().find_map(|(p, _)| package_of(p).filter(|n| n.starts_with("Microsoft.WindowsTerminal_"))).expect("it runs, in its package");
         let all = || processes().into_iter().map(|(p, _)| p).filter(|p| package_of(*p).as_ref() == Some(&name)).collect::<HashSet<u32>>();
         println!("{name}: {} process(es)", all().len());
         assert!(!all().is_empty());
