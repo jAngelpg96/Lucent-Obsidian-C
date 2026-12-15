@@ -19,8 +19,22 @@ jobs:
   windows:
     if: ${{ !inputs.installer_run }}
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      # This fork's builds: upstream's patch number x 1000 + the build number (3.0.17 -> 3.0.17005), so that each one is
+      # newer than the last for the updater, and newer than the upstream version it is made from.
+      - id: version
+        shell: pwsh
+        run: |
+          $toml = Get-Content -Raw Cargo.toml
+          if ($toml -notmatch '(?m)^version = "(\d+)\.(\d+)\.(\d+)"') { throw "no workspace version" }
+          $version = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] * 1000 + ${{ github.run_number }})"
+          $toml = $toml.Replace($Matches[0], "version = `"$version`"")
+          [IO.File]::WriteAllText("$pwd/Cargo.toml", $toml)
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host $version
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with: { cache-directories: C:/BuildCache/lucent-optimized, cache-on-failure: true }
@@ -65,3 +79,32 @@ jobs:
         with:
           name: upgrade-${{ matrix.from }}
           path: upgrade-log/*
+
+  # Every test passed: the installer and the updater's feed become the latest release, and installed copies take it.
+  release:
+    needs: [windows, upgrade]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.upgrade.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: setup
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="LucentObsidian_${VERSION}_x64-setup.exe"
+          test -f "setup/$name"
+          sha=$(sha256sum "setup/$name" | cut -d' ' -f1)
+          notes=$(git log -1 --format=%B)
+          jq -n --arg v "$VERSION" --arg n "$notes" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg s "$sha" \
+            --arg u "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$name" \
+            '{version: $v, notes: $n, pub_date: $d, platforms: {"windows-x86_64": {url: $u, sha256: $s}}}' > latest.json
+          cat latest.json
+          printf '%s\n\nSHA-256: `%s`\n' "$notes" "$sha" > notes.md
+          gh release create "v$VERSION" "setup/$name" latest.json --target "$GITHUB_SHA" --latest --title "Lucent $VERSION" --notes-file notes.md

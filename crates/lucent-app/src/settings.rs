@@ -2610,7 +2610,7 @@ impl State {
                 let got = num(v, "received").unwrap_or(0.0);
                 (match num(v, "total") { Some(total) => format!("{} / {} MB", mb(got), mb(total)), None => format!("{} MB", mb(got)) }, false)
             }
-            "verified" => (format!("{} · {}", native(lang, Text::UpdateAvailable).replace("{version}", text(rel, "version")), native(lang, Text::UpdateVerified)), false),
+            "verified" => (format!("{} · SHA-256 ✓", native(lang, Text::UpdateAvailable).replace("{version}", text(rel, "version"))), false),
             _ => (String::new(), false),
         };
         // The one action of this state, at the reading end of the first line.

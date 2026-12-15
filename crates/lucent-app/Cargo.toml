@@ -34,8 +34,5 @@ tokio = { version = "1.54.1", features = ["rt", "time"] }
 base64 = "0.23.1"
 # Provider glyphs: the SVG artwork of ui.tsx BrandGlyph, rasterized per mip level (no text, no fonts needed).
 resvg = { version = "0.50.0", default-features = false }
-# Update signatures: the Tauri updater's minisign format, same key (pure Rust, no dependencies). Here rather than in
-# lucent-core so src-tauri's lock file stays as it is.
-minisign-verify = "0.3.0"
 accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }
 accesskit = "0.25.2"

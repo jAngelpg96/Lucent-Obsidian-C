@@ -26,7 +26,8 @@ const IDLE_CUTOFF_MS: u32 = 5 * 60 * 1000;
 const FLUSH_EVERY: Duration = Duration::from_secs(15);
 const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf"];
 
-fn idle_ms() -> u32 {
+/// Since the last key press, click or mouse move.
+pub fn idle_ms() -> u32 {
     let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     unsafe {
         if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { 0 }

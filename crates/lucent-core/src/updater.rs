@@ -1,9 +1,10 @@
-//! Updates of the native app, Tauri-free: a manifest shaped like the Tauri updater's `latest.json`, with the
-//! installer's SHA-256 beside its minisign signature, read from this repository's releases. Signed with the same key as the Tauri releases.
+//! Updates of this fork's own builds: a manifest shaped like the Tauri updater's `latest.json`, with the installer's
+//! SHA-256, read from the fork's releases (`.github/workflows/build.yml` publishes both once every test passed).
 //!
-//! Only on demand (Settings › About); nothing here loops. The caller restores the taskbar, runs the verified
-//! installer and exits (`installer_args`). The minisign check is the caller's (`download`'s `signed`), so this crate
-//! keeps the Tauri app's dependency set.
+//! The builds are not signed: what is trusted is HTTPS and this one repository. So the feed is fixed, an installer from
+//! anywhere else is refused (`parse`), and so is one whose SHA-256 differs from the manifest's (`verify`).
+//!
+//! The caller decides when, restores the taskbar, runs the verified installer and exits (`installer_args`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,9 +13,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// The manifest: an asset of the latest GitHub release.
-pub const FEED: &str = "https://github.com/Ayoub-Yone/Lucent-Obsidian/releases/latest/download/latest.json";
-/// `plugins.updater.pubkey` of src-tauri/tauri.conf.json (minisign key id A6F52293A5FCBBB1).
-pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE2RjUyMjkzQTVGQ0JCQjEKUldTeHUveWxreUwxcG9sVElUNmU3dUwvL2x0UjU2bS94Z2xKNlQxOXpYL051Y1pjZUw1blZpNXcK";
+pub const FEED: &str = "https://github.com/jAngelpg96/Lucent-Obsidian-C/releases/latest/download/latest.json";
+/// Installers come from here and nowhere else.
+const DOWNLOADS: &str = "https://github.com/jAngelpg96/Lucent-Obsidian-C/releases/download/";
 /// The manifest's platform entry.
 const PLATFORM: &str = "windows-x86_64";
 
@@ -25,15 +26,8 @@ pub struct Release {
     pub notes: String,
     pub pub_date: String,
     pub url: String,
-    /// Base64 of the minisign `.sig` file (the Tauri updater's format).
-    pub signature: String,
     /// Lower-case hex.
     pub sha256: String,
-}
-
-/// Where the manifest is read: `LUCENT_UPDATE_FEED` (a URL or a local file, for dry runs) or `FEED`.
-pub fn feed() -> String {
-    std::env::var("LUCENT_UPDATE_FEED").ok().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| FEED.to_string())
 }
 
 /// `latest.json` -> the Windows release. Pure.
@@ -46,11 +40,13 @@ pub fn parse(manifest: &str) -> Result<Release, String> {
         notes: text(&v["notes"]),
         pub_date: text(&v["pub_date"]),
         url: text(&p["url"]),
-        signature: text(&p["signature"]),
         sha256: text(&p["sha256"]).to_ascii_lowercase(),
     };
-    if r.version.is_empty() || r.url.is_empty() || r.signature.is_empty() || r.sha256.len() != 64 || !r.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("manifest: no complete {PLATFORM} entry (version, url, signature, sha256)"));
+    if r.version.is_empty() || r.url.is_empty() || r.sha256.len() != 64 || !r.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("manifest: no complete {PLATFORM} entry (version, url, sha256)"));
+    }
+    if !r.url.starts_with(DOWNLOADS) || r.url.contains("..") {
+        return Err(format!("manifest: {} is not one of this repository's releases", r.url));
     }
     Ok(r)
 }
@@ -76,15 +72,12 @@ pub fn newer(current: &str, latest: &str) -> bool {
 /// slow download), a short connect timeout.
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .user_agent(concat!("LucentObsidian/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .build()
         .map_err(|e| e.to_string())
-}
-
-fn is_url(s: &str) -> bool {
-    s.starts_with("https://") || s.starts_with("http://")
 }
 
 /// Why a check found nothing to install.
@@ -97,17 +90,12 @@ pub enum CheckError {
 
 /// Reads the manifest. `Ok(None)`: `current` is the latest version.
 pub async fn check(current: &str) -> Result<Option<Release>, CheckError> {
-    let feed = feed();
-    let text = if is_url(&feed) {
-        let resp = client().map_err(CheckError::Failed)?.get(&feed).send().await.map_err(|e| CheckError::Failed(e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Err(CheckError::NoRelease);
-        }
-        let resp = resp.error_for_status().map_err(|e| CheckError::Failed(e.to_string()))?;
-        resp.text().await.map_err(|e| CheckError::Failed(e.to_string()))?
-    } else {
-        std::fs::read_to_string(&feed).map_err(|e| CheckError::Failed(format!("{feed}: {e}")))?
-    };
+    let resp = client().map_err(CheckError::Failed)?.get(FEED).send().await.map_err(|e| CheckError::Failed(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(CheckError::NoRelease);
+    }
+    let resp = resp.error_for_status().map_err(|e| CheckError::Failed(e.to_string()))?;
+    let text = resp.text().await.map_err(|e| CheckError::Failed(e.to_string()))?;
     let r = parse(&text).map_err(CheckError::Failed)?;
     Ok(newer(current, &r.version).then_some(r))
 }
@@ -118,26 +106,17 @@ pub fn download_path(version: &str) -> PathBuf {
     std::env::temp_dir().join(format!("LucentObsidian_{safe}_x64-setup.exe"))
 }
 
-/// Downloads the installer, reporting `(received, total)` as it comes, then checks its SHA-256 and, with `signed`,
-/// its signature (`signed(bytes, base64 .sig)`, against `PUBKEY`). The file is written only once both match; a failed
-/// check leaves nothing on disk.
-pub async fn download(r: &Release, progress: impl Fn(u64, Option<u64>), signed: impl Fn(&[u8], &str) -> Result<(), String>) -> Result<PathBuf, String> {
-    let bytes = if is_url(&r.url) {
-        let mut resp = client()?.get(&r.url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
-        let total = resp.content_length();
-        let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
-        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-            bytes.extend_from_slice(&chunk);
-            progress(bytes.len() as u64, total);
-        }
-        bytes
-    } else {
-        let b = std::fs::read(&r.url).map_err(|e| format!("{}: {e}", r.url))?;
-        progress(b.len() as u64, Some(b.len() as u64));
-        b
-    };
+/// Downloads the installer, reporting `(received, total)` as it comes, then checks its SHA-256. The file is written only
+/// once it matches; a failed check leaves nothing on disk.
+pub async fn download(r: &Release, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, String> {
+    let mut resp = client()?.get(&r.url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+    let total = resp.content_length();
+    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        bytes.extend_from_slice(&chunk);
+        progress(bytes.len() as u64, total);
+    }
     verify(&bytes, r)?;
-    signed(&bytes, &r.signature)?;
     let path = download_path(&r.version);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path)
@@ -205,6 +184,8 @@ mod tests {
     fn versions_compare_by_number_and_pre_releases_come_first() {
         assert!(newer("0.1.0", "0.1.1"));
         assert!(newer("0.9.9", "0.10.0"));
+        // This fork: upstream patch x 1000 + build number.
+        assert!(newer("3.0.17", "3.0.17004") && newer("3.0.17004", "3.0.17005") && newer("3.0.17120", "3.0.18121"));
         assert!(newer("v1.2.3", "2.0"));
         assert!(newer("1.0.0-beta.2", "1.0.0"));
         assert!(!newer("1.0.0", "1.0.0-rc.1"));
@@ -215,11 +196,16 @@ mod tests {
 
     #[test]
     fn the_manifest_needs_a_complete_windows_entry() {
-        let ok = format!(r#"{{"version":"v0.2.0","notes":"Faster","pub_date":"2026-12-06T10:00:00Z","platforms":{{"windows-x86_64":{{"url":"https://x/LucentObsidian_0.2.0_x64-setup.exe","signature":"c2ln","sha256":"{}"}}}}}}"#, SHA.to_uppercase());
+        let ok = format!(r#"{{"version":"v0.2.0","notes":"Faster","pub_date":"2026-12-06T10:00:00Z","platforms":{{"windows-x86_64":{{"url":"https://github.com/jAngelpg96/Lucent-Obsidian-C/releases/download/v0.2.0/LucentObsidian_0.2.0_x64-setup.exe","sha256":"{}"}}}}}}"#, SHA.to_uppercase());
         let r = parse(&ok).unwrap();
         assert_eq!((r.version.as_str(), r.notes.as_str(), r.sha256.as_str()), ("0.2.0", "Faster", SHA));
-        assert!(parse(r#"{"version":"0.2.0","platforms":{"windows-x86_64":{"url":"u","signature":"s"}}}"#).is_err());
-        assert!(parse(r#"{"version":"0.2.0","platforms":{"darwin-aarch64":{"url":"u","signature":"s","sha256":"00"}}}"#).is_err());
+        assert!(parse(r#"{"version":"0.2.0","platforms":{"windows-x86_64":{"url":"u"}}}"#).is_err());
+        assert!(parse(r#"{"version":"0.2.0","platforms":{"darwin-aarch64":{"url":"u","sha256":"00"}}}"#).is_err());
+        // Another repository, plain HTTP, a look-alike host or a path that climbs out: refused whatever the hash says.
+        for url in ["https://github.com/other/Lucent-Obsidian-C/releases/download/v1/a.exe", "http://github.com/jAngelpg96/Lucent-Obsidian-C/releases/download/v1/a.exe", "https://github.com.evil.com/jAngelpg96/Lucent-Obsidian-C/releases/download/v1/a.exe", "https://github.com/jAngelpg96/Lucent-Obsidian-C/releases/download/../../../../other/a.exe"] {
+            let m = serde_json::json!({ "version": "9.0.0", "platforms": { "windows-x86_64": { "url": url, "sha256": SHA } } }).to_string();
+            assert!(parse(&m).unwrap_err().contains("not one of"), "{url}");
+        }
         assert!(parse("not json").is_err());
     }
 
@@ -231,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_wrong_hash_is_refused() {
-        let r = Release { version: "1.0.0".into(), notes: String::new(), pub_date: String::new(), url: String::new(), signature: String::new(), sha256: SHA.into() };
+        let r = Release { version: "1.0.0".into(), notes: String::new(), pub_date: String::new(), url: String::new(), sha256: SHA.into() };
         assert!(verify(b"tampered", &r).unwrap_err().starts_with("SHA-256 mismatch"));
         assert!(verify(b"", &r).is_ok());
     }
