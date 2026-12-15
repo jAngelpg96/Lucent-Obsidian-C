@@ -260,6 +260,11 @@ fn scan_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Entry>, seen: &
     }
 }
 
+/// The user's desktop, wherever it was moved (OneDrive, another drive).
+pub fn desktop_folder() -> Option<PathBuf> {
+    known_folder(&FOLDERID_Desktop)
+}
+
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p: PWSTR = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;

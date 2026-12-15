@@ -5,6 +5,7 @@
 pub mod app_search;
 pub mod file_drag;
 pub mod file_search;
+pub mod folder_view;
 pub mod games;
 pub mod appbar;
 pub mod apps_enum;

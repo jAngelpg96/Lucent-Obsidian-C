@@ -29,6 +29,7 @@ mod day;
 mod dev;
 pub mod devices;
 mod folder;
+pub mod pinned_folder;
 pub(crate) mod media;
 pub use media::{frame_file, frame_ratio, frame_with_ratio, FRAME_MAX_RATIO};
 mod notifications;
@@ -440,6 +441,8 @@ pub const MENU: &str = "system-menu";
 impl Widgets {
     pub fn new(items: Vec<Item>) -> Widgets {
         let (mut items, mut inst): (Vec<Item>, Vec<Box<dyn DockWidget>>) = items.into_iter().filter(|i| i.widget != "apps").filter_map(|i| make(&i.widget).map(|w| (i, w))).unzip();
+        items.push(Item { instance: String::new(), widget: pinned_folder::ID.into(), span: Span::Auto });
+        inst.push(pinned_folder::make());
         items.push(Item { instance: MENU.into(), widget: MENU.into(), span: Span::Auto });
         inst.push(start::make());
         Widgets { tile_clip: None, widths: vec![0.0; items.len()], tiles: vec![[0.0; 4]; items.len()], items, inst, data: Data::default(), input: Input::default(), flyout: None, want_icons: Vec::new(), want_pictures: Vec::new(), side: false, pending: Vec::new() }
@@ -448,12 +451,12 @@ impl Widgets {
     /// A new layout from the picker: instances that stay are kept (a running Pomodoro keeps running), the others
     /// are made or dropped; an open flyout closes.
     pub fn relayout(&mut self, items: Vec<Item>) {
-        let menu = self.inst.pop();
-        let menu_item = self.items.pop();
+        let (menu, folder) = (self.inst.pop(), self.inst.pop());
+        let (menu_item, folder_item) = (self.items.pop(), self.items.pop());
         let mut old: std::collections::HashMap<String, Box<dyn DockWidget>> = self.items.drain(..).map(|i| i.instance).zip(self.inst.drain(..)).collect();
         let (mut items, mut inst): (Vec<Item>, Vec<Box<dyn DockWidget>>) = items.into_iter().filter(|i| i.widget != "apps").filter_map(|i| old.remove(&i.instance).or_else(|| make(&i.widget)).map(|w| (i, w))).unzip();
-        items.extend(menu_item);
-        inst.extend(menu);
+        items.extend(folder_item.into_iter().chain(menu_item));
+        inst.extend(folder.into_iter().chain(menu));
         self.widths = vec![0.0; items.len()];
         self.tiles = vec![[0.0; 4]; items.len()];
         self.items = items;
@@ -473,6 +476,45 @@ impl Widgets {
     pub fn set_menu_anchor(&mut self, r: [f32; 4]) {
         let i = self.menu_index();
         self.tiles[i] = r;
+    }
+
+    /// Just before the Start menu: the dropdown of a folder pinned among the apps.
+    fn folder_index(&self) -> usize {
+        self.inst.len() - 2
+    }
+
+    /// The pinned folder whose dropdown shows (or fades out).
+    pub fn folder(&self) -> Option<&str> {
+        let i = self.folder_index();
+        self.flyout.as_ref().filter(|f| f.index == i).map(|_| self.items[i].instance.as_str())
+    }
+
+    /// Where that folder's icon is now; None: nowhere, the dropdown closes.
+    pub fn set_folder_anchor(&mut self, r: Option<[f32; 4]>) {
+        let i = self.folder_index();
+        self.tiles[i] = r.unwrap_or_default();
+        if r.is_none() && self.open_index() == Some(i) {
+            self.close();
+        }
+    }
+
+    /// A click on the pinned folder `path`, its icon at `anchor`.
+    pub fn toggle_folder(&mut self, path: &str, anchor: [f32; 4]) {
+        let i = self.folder_index();
+        if self.open_index() == Some(i) && self.items[i].instance == path {
+            self.close();
+            return;
+        }
+        // Another folder's dropdown: this one starts over.
+        if self.flyout.as_ref().is_some_and(|f| f.index == i) {
+            self.flyout = None;
+        }
+        self.items[i].instance = path.into();
+        self.tiles[i] = anchor;
+        let mut acts = Vec::new();
+        self.toggle(i, true, &mut acts);
+        self.pending.extend(acts);
+        self.pending.push(Act::ListFolder(path.into()));
     }
 
     /// Open or close the Start menu; true = now open.

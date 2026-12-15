@@ -393,6 +393,34 @@ fn start_icon_thread(proxy: EventLoopProxy<UserEvent>) -> Sender<String> {
     tx
 }
 
+/// The desktop's « Juegos » folder, pinned once after the last pinned app, with the gamepad. Unpinned later, it stays so.
+fn pin_games_folder(db: &Db, settings: &mut Settings) {
+    const DONE: &str = "games_folder_pinned";
+    if db.kv_get(DONE).is_some() {
+        return;
+    }
+    let Some(folder) = lucent_core::win32::app_search::desktop_folder().map(|d| d.join("Juegos")).filter(|d| d.is_dir()) else { return };
+    let target = folder.to_string_lossy().into_owned();
+    let mut pins = apps_enum::pins();
+    let gamepad = widgets::act::GAMES_APP;
+    match pins.iter_mut().find(|p| p.target.eq_ignore_ascii_case(&target)) {
+        // Dropped on the bar by hand already: only its icon changes.
+        Some(p) => p.icon_key = gamepad.into(),
+        None => {
+            // The saved icon order lists running apps too: without a place in it the folder would come after them.
+            let order = &mut settings.app_order;
+            if let Some(i) = order.iter().rposition(|id| pins.iter().any(|p| &p.target == id)) {
+                order.insert(i + 1, target.clone());
+                let _ = settings.save(db);
+            }
+            pins = apps_enum::with_pin(pins, target, "Juegos".into(), gamepad.into(), None);
+        }
+    }
+    if apps_enum::save_pins(db, pins).is_ok() {
+        let _ = db.kv_set(DONE, "1");
+    }
+}
+
 /// Decodes widget pictures (album art, image frames) off the UI thread.
 fn start_picture_thread(proxy: EventLoopProxy<UserEvent>) -> Sender<(String, String)> {
     let (tx, rx) = mpsc::channel::<(String, String)>();
@@ -4277,6 +4305,7 @@ fn main() {
     };
     apps_enum::load_pins(&db);
     let mut settings = Settings::load(&db);
+    pin_games_folder(&db, &mut settings);
     if let Some(theme) = &options.theme {
         settings.theme = theme.clone();
     }

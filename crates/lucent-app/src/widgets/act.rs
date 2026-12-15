@@ -13,7 +13,7 @@ use lucent_core::win32::file_drag::Dropped;
 use lucent_core::win32::games;
 use lucent_core::win32::media_smtc::{self, MediaCommand};
 use lucent_core::win32::power::{self, PowerAction};
-use lucent_core::win32::{app_search, apps_enum, audio, bluetooth, brightness, clipboard, desktops, microphone, notifications, recent, telemetry, tray_icons, usb, wifi, working_set};
+use lucent_core::win32::{app_search, apps_enum, audio, bluetooth, brightness, clipboard, desktops, folder_view, microphone, notifications, recent, telemetry, tray_icons, usb, wifi, working_set};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -106,6 +106,10 @@ pub enum Act {
     GameHidden,
     /// A game starts: memory is freed for it first (`game:boosted`), then it opens.
     PlayGame(String, String),
+    /// Read a folder pinned to the bar (`pinned_folder::topic`).
+    ListFolder(String),
+    /// Open a folder in Explorer, and remember how it is sorted there.
+    OpenFolder(String),
     /// The same for a game started elsewhere.
     GameBoost,
     /// Dock app « Changer l'icône… » (owner window, app id, dialog title) / « Icône d'origine » (app id).
@@ -889,6 +893,27 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::GameBoost => {
             let host = host.clone();
             slow("boost", move || boost(&host))
+        }
+        Act::ListFolder(path) => {
+            let host = host.clone();
+            folder_view::with_thread(move || {
+                let v = match folder_view::list(host.db(), &path) {
+                    Ok(items) => serde_json::json!({ "items": items }),
+                    Err(e) => serde_json::json!({ "error": e }),
+                };
+                host.emit(&super::pinned_folder::topic(&path), v);
+            });
+        }
+        Act::OpenFolder(path) => {
+            let host = host.clone();
+            folder_view::with_thread(move || {
+                let r = apps_enum::shell_open(&path, None);
+                let opened = r.is_ok();
+                report("open folder", r);
+                if opened {
+                    folder_view::follow(host.db(), &path);
+                }
+            });
         }
         Act::PlayGame(target, args) => {
             let host = host.clone();

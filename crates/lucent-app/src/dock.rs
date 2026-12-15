@@ -1669,6 +1669,9 @@ impl Dock {
             let r = self.rect_of(&Key::Start, node.w);
             self.widgets.set_menu_anchor(r);
         }
+        let folder = self.widgets.folder().map(str::to_string);
+        let anchor = folder.and_then(|id| self.app_rect(&id));
+        self.widgets.set_folder_anchor(anchor);
         let parts = CxParts { settings: &self.settings, theme: &self.theme, size: &self.size, lang: self.lang, now: chrono::Local::now(), card_radius, icons: &self.icons, pictures: &self.pictures };
         // A scrolling widget strip: tiles cut to its visible part (flyouts are not).
         self.widgets.tile_clip = self.strip_window(1).map(|(x, w)| ([x, pill[1] - 200.0, w, pill[3] + 400.0], self.fades(1)));
@@ -2602,12 +2605,30 @@ impl Dock {
             Key::App(id) => {
                 self.close_preview();
                 self.hover_app = None;
+                if let Some((path, r)) = self.pinned_folder(&id) {
+                    self.widgets.toggle_folder(&path, r);
+                    return None;
+                }
                 self.click_target(&id)
             }
             Key::Desktop => Some(Command::ShowDesktop),
             // Widgets answer their own clicks (immediate mode, next frame).
             Key::Empty | Key::Separator | Key::Widget(_) => None,
         }
+    }
+
+    /// `id` is a folder pinned to the bar: its path and where its icon is. (Asked on a click only: it reads the disk.)
+    fn pinned_folder(&self, id: &str) -> Option<(String, [f32; 4])> {
+        let app = self.apps.iter().find(|a| a.id == id)?;
+        let path = app.pinned_path.as_ref().filter(|p| app.windows.is_empty() && std::path::Path::new(p).is_dir())?;
+        Some((path.clone(), self.app_rect(id)?))
+    }
+
+    /// The slot of `id`'s icon now, CSS px in the window.
+    fn app_rect(&self, id: &str) -> Option<[f32; 4]> {
+        let i = self.apps.iter().position(|a| a.id == id)?;
+        let node = self.layout.get(Node::App(i))?;
+        Some(self.rect_of(&Key::App(id.to_string()), node.w))
     }
 
     /// What a left click on `id`'s icon does.
@@ -2671,11 +2692,16 @@ impl Dock {
                 let mut e = menu::app_entries_with(self.lang, app.windows.len(), app.launch_path.is_some(), app.pinned_path.is_some(), in_start);
                 let at = e.iter().position(|x| x.action == menu::Action::Uninstall).unwrap_or(e.len());
                 let custom = self.settings.app_icons.contains_key(&app.id);
+                let is_folder = app.pinned_path.as_ref().is_some_and(|p| std::path::Path::new(p).is_dir());
                 let mut icons = vec![menu::Entry { action: menu::Action::AppIcon, label: lucent_core::i18n::bi(self.lang, "Changer l'icône…", "Change icon…"), icon: '\u{EB9F}', enabled: true, separator_before: true }];
                 if custom {
                     icons.push(menu::Entry { action: menu::Action::AppIconReset, label: lucent_core::i18n::bi(self.lang, "Icône d'origine", "Original icon"), icon: '\u{E7A7}', enabled: true, separator_before: false });
                 }
                 e.splice(at..at, icons);
+                if is_folder {
+                    // « Open » stays: the folder itself, in Explorer.
+                    e.retain(|x| !matches!(x.action, menu::Action::RunAsAdmin | menu::Action::Uninstall));
+                }
                 (Target::App(app.id.clone()), e)
             }
             (None, Some(Key::Widget(k))) => {
@@ -3260,6 +3286,52 @@ mod tests {
         d.set_layout(vec![item("clock")]);
         d.frame(1.0, &mut Fixed, 1.0);
         assert_eq!(d.pin_destination(center(d.pill())), None);
+    }
+
+    #[test]
+    fn a_pinned_folder_opens_its_dropdown_instead_of_explorer() {
+        let mut d = dock(Lang::En);
+        let dir = std::env::temp_dir().to_string_lossy().trim_end_matches('\\').to_string();
+        let mut list = vec![app("a.exe", &[]), app(&dir, &[])];
+        list[0].pinned_path = Some("a.exe".into());
+        list[1].pinned_path = Some(dir.clone());
+        d.set_apps(list.clone());
+        d.frame(1.0, &mut Fixed, 1.0);
+        let p = centre(&d, &dir);
+        assert_eq!(click(&mut d, Button::Left, p), None, "nothing launches");
+        let acts = d.frame(1.0, &mut Fixed, 1.0).acts;
+        assert!(acts.contains(&Act::ListFolder(dir.clone())), "{acts:?}");
+        assert_eq!(d.widgets.folder(), Some(dir.as_str()));
+        assert!(d.holds(), "the bar stays while it is open");
+        d.frame(1.0, &mut Fixed, 1.0);
+        let r = d.widgets.flyout_rect().expect("the dropdown is placed");
+        assert!(r[0] >= 0.0 && r[1] + r[3] <= d.pill()[1], "above the bar: {r:?}");
+        // The same icon again closes it.
+        let p = centre(&d, &dir);
+        assert_eq!(click(&mut d, Button::Left, p), None);
+        for _ in 0..5 {
+            d.frame(1.0, &mut Fixed, 1.0);
+        }
+        assert_eq!(d.widgets.folder(), None);
+        // An app next to it still launches, and closes it on the way.
+        let p = centre(&d, &dir);
+        click(&mut d, Button::Left, p);
+        d.frame(1.0, &mut Fixed, 1.0);
+        let p = centre(&d, "a.exe");
+        assert_eq!(click(&mut d, Button::Left, p), d.apps[0].launch_path.clone().map(Command::Launch));
+        for _ in 0..5 {
+            d.frame(1.0, &mut Fixed, 1.0);
+        }
+        assert_eq!(d.widgets.folder(), None);
+        // Unpinned while open: it goes too.
+        let p = centre(&d, &dir);
+        click(&mut d, Button::Left, p);
+        d.frame(1.0, &mut Fixed, 1.0);
+        d.set_apps(list[..1].to_vec());
+        for _ in 0..5 {
+            d.frame(1.0, &mut Fixed, 1.0);
+        }
+        assert_eq!(d.widgets.folder(), None);
     }
 
     #[test]

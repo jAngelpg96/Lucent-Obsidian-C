@@ -40,6 +40,9 @@ jobs:
         with: { cache-directories: C:/BuildCache/lucent-optimized, cache-on-failure: true }
       # Windows Server lists no Control Panel in its AppsFolder.
       - run: cargo test --workspace --exclude glyphon -- --skip control_panel_is_in_the_index
+      # Needs a real Explorer window, which a runner can be slow to open: told in the log, never a reason to stop.
+      - run: cargo test -p lucent-core live_explorer_sort -- --ignored
+        continue-on-error: true
       - name: NSIS
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
