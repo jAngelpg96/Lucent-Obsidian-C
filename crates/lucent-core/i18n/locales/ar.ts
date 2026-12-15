@@ -269,6 +269,8 @@ export const ar: Dictionary = {
   "widget.glm.desc": "حصة الخمس ساعات وMCP في خطة البرمجة من Z.ai",
   "widget.media.name": "قيد التشغيل",
   "widget.media.desc": "غلاف الألبوم وأزرار التشغيل لأي تطبيق، وLiner أولًا",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Spotify فقط: الغلاف وأزرار التحكم مهما كان يعمل غيره",
   "widget.screen-time.name": "وقت الشاشة",
   "widget.screen-time.desc": "وقت الاستخدام اليوم مع أشرطة لكل ساعة",
   "widget.calendar.name": "التقويم",

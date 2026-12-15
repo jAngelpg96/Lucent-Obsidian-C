@@ -2536,11 +2536,11 @@ impl App {
         let live = !notch && matches!(bar.dock.theme.id.as_str(), "liquid-glass" | "matte-glass");
         let pin = &mut self.pinned[k];
         // The notch: the playing track's cover, blurred, fills it (black while nothing plays).
-        let track = bar.dock.widgets.data.get("media:state").get("thumbnail").and_then(|v| v.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
+        let track = bar.dock.widgets.data.get(widgets::media::topic_of(&pin.item.widget)).get("thumbnail").and_then(|v| v.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
         pin.cover = if notch { track } else { bar.dock.backdrop_thumb() };
         pin.panel.ambient = if notch { None } else { bar.dock.ambient };
         // The music widget stays opaque off the bar, no glass behind it.
-        let live = live && pin.item.widget != "media";
+        let live = live && !widgets::media::is_player(&pin.item.widget);
         pin.panel.set_live(live.then(|| format!("pinned-{}", pin.item.instance)));
         let style = panel::Style { settings: &self.settings, theme: &theme, size: &bar.dock.size, lang: self.lang };
         let frame = self.pinned[k].draw(&style, &bar.dock.widgets.data);
@@ -3466,7 +3466,7 @@ impl ApplicationHandler<UserEvent> for App {
                             is.panel.redraw();
                         }
                         // The media card's large player (the notch's) shows the same cover.
-                        for p in self.pinned.iter_mut().filter(|p| p.item.widget == "media" || p.notch) {
+                        for p in self.pinned.iter_mut().filter(|p| widgets::media::is_player(&p.item.widget) || p.notch) {
                             p.panel.set_picture(&key, &mips, uv);
                             p.panel.redraw();
                         }

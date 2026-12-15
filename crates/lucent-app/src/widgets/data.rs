@@ -31,10 +31,10 @@ impl Data {
                 let Some(id) = v.get("id").and_then(Value::as_str).map(str::to_string) else { return false };
                 self.put(format!("provider:{id}"), v)
             }
-            "media:state" => {
+            "media:state" | "spotify:state" => {
                 // An unchanged cover is left out of the event (`coverKept`): keep the one we have.
                 if v.get("coverKept").and_then(Value::as_bool) == Some(true) {
-                    if let Some(old) = self.values.get("media:state").and_then(|o| o.get("thumbnail")).cloned() {
+                    if let Some(old) = self.values.get(topic).and_then(|o| o.get("thumbnail")).cloned() {
                         v["thumbnail"] = old;
                     }
                 }

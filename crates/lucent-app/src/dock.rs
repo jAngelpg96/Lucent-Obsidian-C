@@ -717,7 +717,7 @@ impl Dock {
             }
             // Widgets that take the wheel themselves keep it.
             if let Some(Key::Widget(i)) = self.key_at(self.cursor) {
-                if self.widgets.items.get(i).is_some_and(|it| matches!(it.widget.as_str(), "volume" | "brightness" | "media" | "desktops")) {
+                if self.widgets.items.get(i).is_some_and(|it| matches!(it.widget.as_str(), "volume" | "brightness" | "media" | "spotify" | "desktops")) {
                     break;
                 }
             }

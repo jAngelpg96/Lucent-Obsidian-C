@@ -25,9 +25,20 @@ use crate::ui::theme::{Size, oklch, with_alpha};
 pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {
     match id {
         "media" => Some(Box::new(Media::default())),
+        "spotify" => Some(Box::new(Media { spotify: true, ..Default::default() })),
         "media-frame" => Some(Box::new(Frame::default())),
         _ => None,
     }
+}
+
+/// The player widgets: the one that follows any app, and Spotify's.
+pub fn is_player(widget: &str) -> bool {
+    matches!(widget, "media" | "spotify")
+}
+
+/// The state a player widget shows.
+pub fn topic_of(widget: &str) -> &'static str {
+    if widget == "spotify" { "spotify:state" } else { "media:state" }
 }
 
 fn hash_key(prefix: &str, s: &str) -> String {
@@ -80,6 +91,10 @@ fn live_position(m: &Value, now: i64) -> i64 {
 
 #[derive(Default)]
 pub(crate) struct Media {
+    /// Spotify's widget: its state and its buttons, whatever else plays.
+    spotify: bool,
+    /// The last lyrics that were this widget's track (`lyrics_key`, lines): the two players share one topic.
+    lines: (String, Vec<(i64, String)>),
     /// A seek the player has not reported back yet: (target ms, when, the report it answered).
     held: Option<(i64, Instant, i64)>,
     last_wheel: Option<Instant>,
@@ -91,6 +106,14 @@ pub(crate) struct Media {
 }
 
 impl Media {
+    fn topic(&self) -> &'static str {
+        topic_of(if self.spotify { "spotify" } else { "media" })
+    }
+
+    fn command(&self, c: MediaCommand) -> Act {
+        if self.spotify { Act::Spotify(c) } else { Act::Media(c) }
+    }
+
     fn position(&mut self, m: &Value) -> i64 {
         let now = now_ms();
         let reported = num(m, "positionAt").unwrap_or(0.0) as i64;
@@ -125,7 +148,7 @@ impl Media {
             } else {
                 let target = (frac as f64 * dur as f64) as i64;
                 self.held = Some((target, Instant::now(), num(m, "positionAt").unwrap_or(0.0) as i64));
-                ui.act(Act::Seek(target));
+                ui.act(if self.spotify { Act::SpotifySeek(target) } else { Act::Seek(target) });
             }
         }
         let frac = scrub.unwrap_or(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 });
@@ -210,20 +233,20 @@ impl Media {
         if full {
             let can = flag(m, "canPrevious");
             if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::PREV, 12.0, if can { ui.media_ink(ink) } else { faint }, None) && can {
-                ui.act(Act::Media(MediaCommand::Previous));
+                ui.act(self.command(MediaCommand::Previous));
                 hit = true;
             }
             x += small_b + gap;
         }
         if ui.icon_button([x, cy - play_b / 2.0, play_b, play_b], if playing { glyph::PAUSE } else { glyph::PLAY }, 14.0, ui.media_ink(ink), None) {
-            ui.act(Act::Media(MediaCommand::TogglePlayPause));
+            ui.act(self.command(MediaCommand::TogglePlayPause));
             hit = true;
         }
         x += play_b + gap;
         if full {
             let can = flag(m, "canNext");
             if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::NEXT, 12.0, if can { ui.media_ink(ink) } else { faint }, None) && can {
-                ui.act(Act::Media(MediaCommand::Next));
+                ui.act(self.command(MediaCommand::Next));
                 hit = true;
             }
         }
@@ -234,7 +257,7 @@ impl Media {
 impl DockWidget for Media {
     fn expanded(&mut self, ui: &mut Ui, r: [f32; 4]) -> bool {
         let cx = ui.cx;
-        let m = cx.data.get("media:state");
+        let m = cx.data.get(self.topic());
         let (text_c, muted) = (cx.theme.text, cx.theme.muted);
         // No card of its own: the window behind it (island backdrop, pinned glass) is the background.
         let card_click = ui.clicked(r);
@@ -275,15 +298,15 @@ impl DockWidget for Media {
         let playing = text(m, "status") == "Playing";
         let mut hit = false;
         if ui.icon_button([mid - 66.0, ty - 16.0, 32.0, 32.0], glyph::PREV, 15.0, ink, None) {
-            ui.act(Act::Media(MediaCommand::Previous));
+            ui.act(self.command(MediaCommand::Previous));
             hit = true;
         }
         if ui.icon_button([mid - 20.0, ty - 20.0, 40.0, 40.0], if playing { glyph::PAUSE } else { glyph::PLAY }, 20.0, ink, None) {
-            ui.act(Act::Media(MediaCommand::TogglePlayPause));
+            ui.act(self.command(MediaCommand::TogglePlayPause));
             hit = true;
         }
         if ui.icon_button([mid + 34.0, ty - 16.0, 32.0, 32.0], glyph::NEXT, 15.0, ink, None) {
-            ui.act(Act::Media(MediaCommand::Next));
+            ui.act(self.command(MediaCommand::Next));
             hit = true;
         }
         self.wheel(ui, r, m);
@@ -300,7 +323,7 @@ impl DockWidget for Media {
 
     fn tile(&mut self, ui: &mut Ui, r: [f32; 4], span: Span) {
         let cx = ui.cx;
-        let m = cx.data.get("media:state");
+        let m = cx.data.get(self.topic());
         let idle = !flag(m, "available") || text(m, "title").is_empty();
         let (text_c, muted_c) = (cx.theme.text, cx.theme.muted);
         let (font, small) = (cx.size.font, cx.size.small);
@@ -308,6 +331,22 @@ impl DockWidget for Media {
         let art_side = r[3] - 8.0;
         let art = [ui.at(r, 4.0, art_side), r[1] + 4.0, art_side, art_side];
         let inner_radius = (cx.card_radius - 4.0).max(6.0);
+        if idle && self.spotify {
+            // Nothing in it (or Spotify closed): the whole tile opens it.
+            if ui.card(r, true) {
+                ui.act(Act::OpenSpotify);
+            }
+            ui.quad(Quad::new(art[0], art[1], art[2], art[3], cx.theme.card_hover).radius(inner_radius));
+            ui.music_note(art, text_c);
+            let x = art_side + 12.0;
+            let w = r[2] - x - 8.0;
+            let up = if span == Span::One { 0.0 } else { crate::widgets::ls(7.0) };
+            ui.label("Spotify", font, 600, ui.at(r, x, w), w, cy - up, Align::Start, text_c);
+            if span != Span::One {
+                ui.label(cx.t("media.notPlaying"), small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(8.0), Align::Start, muted_c);
+            }
+            return;
+        }
         if idle {
             ui.card(r, false);
             ui.quad(Quad::new(art[0], art[1], art[2], art[3], cx.theme.card_hover).radius(inner_radius));
@@ -369,7 +408,11 @@ impl DockWidget for Media {
             }
             let ly = cx.data.get("lyrics");
             if ly.get("key").and_then(Value::as_str) == Some(key.as_str()) {
-                let lines: Vec<(i64, String)> = ly.get("lines").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
+                let lines = ly.get("lines").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
+                self.lines = (key.clone(), lines);
+            }
+            if self.lines.0 == key {
+                let lines = self.lines.1.clone();
                 if !lines.is_empty() {
                     let pos = self.position(m);
                     let i = lucent_core::providers::lyrics::current(&lines, pos);
@@ -429,13 +472,15 @@ impl DockWidget for Media {
 
     fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
         let cx = ui.cx;
-        let m = cx.data.get("media:state");
+        let m = cx.data.get(self.topic());
         let (text_c, muted_c, track, hover) = (cx.theme.text, cx.theme.muted, cx.theme.track, cx.theme.card_hover);
         let (font, small) = (cx.size.font, cx.size.small);
         let mut y = r[1];
         let side = r[2];
         // « Ambiance Musique »: the cover's own colour glows under it.
-        if let Some(c) = cx.data.get("ambient:palette").get(0).and_then(|c| serde_json::from_value::<[f32; 3]>(c.clone()).ok()) {
+        // (that colour is the main player's: not under another cover)
+        let same_cover = !self.spotify || text(m, "thumbnail") == text(cx.data.get("media:state"), "thumbnail");
+        if let Some(c) = Some(cx.data.get("ambient:palette")).filter(|_| same_cover).and_then(|p| p.get(0)).and_then(|c| serde_json::from_value::<[f32; 3]>(c.clone()).ok()) {
             ui.quad(Quad::new(r[0] + 8.0, y + 14.0, side - 16.0, side - 8.0, [c[0], c[1], c[2], 0.55]).radius(18.0).soft(22.0));
         }
         ui.quad(Quad::new(r[0], y, side, side, hover).radius(12.0));
@@ -473,13 +518,13 @@ impl DockWidget for Media {
         let ink = ui.media_ink(text_c);
         let (cp, cn) = (flag(m, "canPrevious"), flag(m, "canNext"));
         if ui.icon_button([mid - 22.0 - 16.0 - 36.0, cyt - 18.0, 36.0, 36.0], glyph::PREV, 16.0, if cp { ink } else { faint }, None) && cp {
-            ui.act(Act::Media(MediaCommand::Previous));
+            ui.act(self.command(MediaCommand::Previous));
         }
         if ui.icon_button([mid - 22.0, cyt - 22.0, 44.0, 44.0], if playing { glyph::PAUSE } else { glyph::PLAY }, 20.0, ink, None) {
-            ui.act(Act::Media(MediaCommand::TogglePlayPause));
+            ui.act(self.command(MediaCommand::TogglePlayPause));
         }
         if ui.icon_button([mid + 22.0 + 16.0, cyt - 18.0, 36.0, 36.0], glyph::NEXT, 16.0, if cn { ink } else { faint }, None) && cn {
-            ui.act(Act::Media(MediaCommand::Next));
+            ui.act(self.command(MediaCommand::Next));
         }
         y += 44.0;
         if flag(m, "isLiner") {
@@ -500,7 +545,7 @@ impl DockWidget for Media {
     }
 
     fn tick(&self, cx: &Cx, open: bool) -> Option<f32> {
-        let m = cx.data.get("media:state");
+        let m = cx.data.get(self.topic());
         let playing = text(m, "status") == "Playing";
         let seek = flag(m, "canSeek") && num(m, "durationMs").unwrap_or(0.0) > 0.0;
         if !playing || !seek || text(m, "title").is_empty() {
@@ -722,6 +767,15 @@ impl DockWidget for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotifys_widget_has_its_own_state_and_buttons() {
+        let (any, spotify) = (Media::default(), Media { spotify: true, ..Default::default() });
+        assert_eq!((any.topic(), spotify.topic()), ("media:state", "spotify:state"));
+        assert!(matches!(any.command(MediaCommand::Next), Act::Media(MediaCommand::Next)));
+        assert!(matches!(spotify.command(MediaCommand::Next), Act::Spotify(MediaCommand::Next)));
+        assert!(is_player("spotify") && is_player("media") && !is_player("media-frame"));
+    }
 
     #[test]
     fn source_names_and_mixer_keys_match_the_webview() {

@@ -269,6 +269,8 @@ export const zh: Dictionary = {
   "widget.glm.desc": "Z.ai 编程套餐 5 小时及 MCP 配额",
   "widget.media.name": "正在播放",
   "widget.media.desc": "任意应用的专辑封面和播放控制，优先 Liner",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "仅 Spotify：封面和播放控制，不受其他应用影响",
   "widget.screen-time.name": "屏幕使用时间",
   "widget.screen-time.desc": "今日前台使用时间，按小时显示",
   "widget.calendar.name": "日历",

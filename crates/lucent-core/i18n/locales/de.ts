@@ -269,6 +269,8 @@ export const de: Dictionary = {
   "widget.glm.desc": "5-Stunden- und MCP-Kontingent des Z.ai Coding Plan",
   "widget.media.name": "Läuft gerade",
   "widget.media.desc": "Cover und Wiedergabesteuerung für jede App, Liner zuerst",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Nur Spotify: Cover und Steuerung, egal was sonst läuft",
   "widget.screen-time.name": "Bildschirmzeit",
   "widget.screen-time.desc": "Heutige Vordergrundzeit mit Stundenbalken",
   "widget.calendar.name": "Kalender",

@@ -269,6 +269,8 @@ export const tr: Dictionary = {
   "widget.glm.desc": "Z.ai kodlama planı 5 saatlik ve MCP kotası",
   "widget.media.name": "Şimdi çalıyor",
   "widget.media.desc": "Her uygulama için albüm kapağı ve oynatma kontrolleri, önce Liner",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Yalnızca Spotify: başka ne çalarsa çalsın kapak ve kontroller",
   "widget.screen-time.name": "Ekran Süresi",
   "widget.screen-time.desc": "Bugünkü ön plan süresi, saatlik çubuklarla",
   "widget.calendar.name": "Takvim",

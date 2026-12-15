@@ -11,7 +11,7 @@ use lucent_core::providers::{api_poller, prayer_times};
 use lucent_core::storage::{media, secrets, shelf};
 use lucent_core::win32::file_drag::Dropped;
 use lucent_core::win32::games;
-use lucent_core::win32::media_smtc::{self, MediaCommand};
+use lucent_core::win32::media_smtc::{self, MediaCommand, Scope};
 use lucent_core::win32::power::{self, PowerAction};
 use lucent_core::win32::{app_search, apps_enum, audio, bluetooth, brightness, clipboard, desktops, folder_view, microphone, notifications, recent, telemetry, tray_icons, usb, wifi, working_set};
 use serde::Serialize;
@@ -96,6 +96,10 @@ pub enum Act {
     DarkMode(bool),
     /// The media tile's corner button: the playing app's window (its SMTC source id).
     ShowPlayer(String),
+    /// The Spotify widget: its buttons, its seek bar (ms), and Spotify itself opened.
+    Spotify(MediaCommand),
+    SpotifySeek(i64),
+    OpenSpotify,
     /// The launcher: an app of the index added (path, name), Windows' Open dialog for a program or shortcut (owner,
     /// title), an added app taken out.
     GameAdd(String, String),
@@ -385,7 +389,7 @@ impl Runner {
             while let Ok(mut act) = rx.recv() {
                 // Latest intent wins: a drag queues many.
                 while let Ok(next) = rx.try_recv() {
-                    let same = matches!((&act, &next), (Act::Volume(_), Act::Volume(_)) | (Act::Seek(_), Act::Seek(_)))
+                    let same = matches!((&act, &next), (Act::Volume(_), Act::Volume(_)) | (Act::Seek(_), Act::Seek(_)) | (Act::SpotifySeek(_), Act::SpotifySeek(_)))
                         || matches!((&act, &next), (Act::Brightness(a, _), Act::Brightness(b, _)) if a == b)
                         || matches!((&act, &next), (Act::AppVolume(a, _), Act::AppVolume(b, _)) if a == b);
                     if !same {
@@ -581,8 +585,12 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
             Ok(l) => emit("mixer", value(&l)),
             Err(e) => report("app mute", Err(e)),
         },
-        Act::Media(c) => report("media", media_smtc::send(c)),
-        Act::Seek(ms) => report("seek", media_smtc::seek(ms)),
+        Act::Media(c) => report("media", media_smtc::send(Scope::Any, c)),
+        Act::Seek(ms) => report("seek", media_smtc::seek(Scope::Any, ms)),
+        Act::Spotify(c) => report("spotify", media_smtc::send(Scope::Spotify, c)),
+        Act::SpotifySeek(ms) => report("seek", media_smtc::seek(Scope::Spotify, ms)),
+        // Its own link: starts it, or brings its window forward (installer and Store versions alike).
+        Act::OpenSpotify => slow("spotify", || report("spotify", apps_enum::shell_open("spotify:", None))),
         Act::Brightness(id, p) => {
             report("brightness", brightness::set(&id, p).map(drop));
             poller.now(Need::Brightness);

@@ -113,7 +113,21 @@ pub struct MediaState {
     pub can_seek: bool,
 }
 
+/// Which players a command or a reading is about: the one `pick_session` chooses, or Spotify's app whatever else plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Any,
+    Spotify,
+}
+
+/// Spotify's own app, from its installer (`Spotify.exe`) or the Store (`SpotifyAB.SpotifyMusic_…!Spotify`). Its web
+/// page is the browser's session, and Windows does not say which site that is.
+pub fn is_spotify(aumid: &str) -> bool {
+    super::meter::exe_key(aumid) == "spotify"
+}
+
 struct Request {
+    scope: Scope,
     command: MediaCommand,
     reply: Sender<Result<(), String>>,
 }
@@ -125,10 +139,10 @@ pub fn latest() -> MediaState {
     LATEST.get().map(|m| m.lock().clone()).unwrap_or_default()
 }
 
-pub fn send(command: MediaCommand) -> Result<(), String> {
+pub fn send(scope: Scope, command: MediaCommand) -> Result<(), String> {
     let sender = SENDER.get().ok_or("media service not running")?.lock().clone();
     let (tx, rx) = mpsc::channel();
-    sender.send(Request { command, reply: tx }).map_err(|e| e.to_string())?;
+    sender.send(Request { scope, command, reply: tx }).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "media command timed out".to_string())?
 }
 
@@ -302,8 +316,8 @@ pub fn players() -> serde_json::Value {
     }
 }
 
-/// Every session plus the index of the one to present.
-fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
+/// The session of `scope` to present, and its app.
+fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager, scope: Scope) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
     let current = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
     let mut sessions: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
     if let Ok(list) = manager.GetSessions() {
@@ -317,6 +331,9 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
     // GetSessions can momentarily lag behind GetCurrentSession; never lose the current one.
     if sessions.is_empty() {
         sessions.extend(manager.GetCurrentSession().ok());
+    }
+    if scope == Scope::Spotify {
+        sessions.retain(|s| is_spotify(&session_aumid(s)));
     }
     let several = sessions.len() > 1;
     let candidates: Vec<Candidate> = sessions
@@ -468,9 +485,12 @@ impl Poller {
         cover.data.clone().or_else(|| cover.carried.as_ref().filter(|(_, until)| *until > now).map(|(data, _)| data.clone()))
     }
 
-    fn snapshot(&mut self, manager: &GlobalSystemMediaTransportControlsSessionManager) -> MediaState {
-        let Some((session, aumid)) = choose_session(manager) else {
+    fn snapshot(&mut self, manager: &GlobalSystemMediaTransportControlsSessionManager, scope: Scope) -> MediaState {
+        let Some((session, aumid)) = choose_session(manager, scope) else {
             self.cover = None;
+            if scope == Scope::Spotify {
+                return MediaState::default();
+            }
             return self.window_only_state();
         };
         self.idle_polls = 0;
@@ -540,12 +560,12 @@ fn unix_ms(universal_time: i64) -> i64 {
 }
 
 /// Seek bar click: move the presented session to `position_ms`.
-pub fn seek(position_ms: i64) -> Result<(), String> {
+pub fn seek(scope: Scope, position_ms: i64) -> Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join()).map_err(|e| e.to_string())?;
-    let (session, _) = choose_session(&manager).ok_or("nothing is playing")?;
+    let (session, _) = choose_session(&manager, scope).ok_or("nothing is playing")?;
     let start = session.GetTimelineProperties().and_then(|t| t.StartTime()).map(|t| t.Duration).unwrap_or(0);
     let accepted = session
         .TryChangePlaybackPositionAsync(start + position_ms.max(0) * 10_000)
@@ -554,10 +574,10 @@ pub fn seek(position_ms: i64) -> Result<(), String> {
     if accepted { Ok(()) } else { Err("the media app does not support seeking".into()) }
 }
 
-fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: MediaCommand) -> Result<(), String> {
-    let Some((session, aumid)) = choose_session(manager) else {
+fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, scope: Scope, command: MediaCommand) -> Result<(), String> {
+    let Some((session, aumid)) = choose_session(manager, scope) else {
         // No session: a running Liner still answers hardware media keys.
-        if liner::windows().is_empty() {
+        if scope == Scope::Spotify || liner::windows().is_empty() {
             return Err("nothing is playing".into());
         }
         return send_media_key(media_key_for(command));
@@ -619,8 +639,8 @@ fn run(app: Sink, rx: Receiver<Request>) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
-    let mut last_sent: Option<MediaState> = None;
-    let mut poller = Poller::default();
+    let (mut last_any, mut last_spotify) = (None, None);
+    let (mut any, mut spotify) = (Poller::default(), Poller::default());
     loop {
         // Windows' media service restarted: the old manager only answers with errors.
         if manager.as_ref().is_some_and(|m| m.GetSessions().is_err()) {
@@ -632,7 +652,7 @@ fn run(app: Sink, rx: Receiver<Request>) {
         match rx.recv_timeout(Duration::from_millis(1000)) {
             Ok(request) => {
                 let result = match &manager {
-                    Some(m) => execute(m, request.command),
+                    Some(m) => execute(m, request.scope, request.command),
                     None => Err("media service unavailable".into()),
                 };
                 let _ = request.reply.send(result);
@@ -641,26 +661,40 @@ fn run(app: Sink, rx: Receiver<Request>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let state = match &manager {
-            Some(m) => poller.snapshot(m),
+            Some(m) => any.snapshot(m, Scope::Any),
             None => MediaState::default(),
         };
-        if last_sent.as_ref() != Some(&state) {
+        // Spotify on its own, for its widget: the same reading when it is the player shown.
+        let own = match &manager {
+            _ if is_spotify(&state.source_app) => state.clone(),
+            Some(m) => spotify.snapshot(m, Scope::Spotify),
+            None => MediaState::default(),
+        };
+        if last_any.as_ref() != Some(&state) {
             if let Some(latest) = LATEST.get() {
                 *latest.lock() = state.clone();
             }
-            let mut state = state;
-            // An unchanged cover (a data URL, often 50-300 KB) stays out of the event: every timeline or play / pause
-            // update re-sent it to each webview, which parsed it on its main thread. `coverKept`: keep the one you have.
-            let cover_kept = state.thumbnail.is_some() && last_sent.as_ref().is_some_and(|l| l.thumbnail == state.thumbnail);
-            let cover = if cover_kept { state.thumbnail.take() } else { None };
-            app.emit("media:state", serde_json::to_value(MediaEvent { state: &state, cover_kept }).unwrap_or_default());
-            state.thumbnail = state.thumbnail.take().or(cover);
-            last_sent = Some(state);
         }
+        publish(&app, "media:state", state, &mut last_any);
+        publish(&app, "spotify:state", own, &mut last_spotify);
     }
 }
 
-/// `media:state` payload: the state, its cover left out when `cover_kept`.
+/// Emit `state` when it changed.
+fn publish(app: &Sink, topic: &str, mut state: MediaState, last: &mut Option<MediaState>) {
+    if last.as_ref() == Some(&state) {
+        return;
+    }
+    // An unchanged cover (a data URL, often 50-300 KB) stays out of the event: every timeline or play / pause
+    // update re-sent it to each webview, which parsed it on its main thread. `coverKept`: keep the one you have.
+    let cover_kept = state.thumbnail.is_some() && last.as_ref().is_some_and(|l| l.thumbnail == state.thumbnail);
+    let cover = if cover_kept { state.thumbnail.take() } else { None };
+    app.emit(topic, serde_json::to_value(MediaEvent { state: &state, cover_kept }).unwrap_or_default());
+    state.thumbnail = state.thumbnail.take().or(cover);
+    *last = Some(state);
+}
+
+/// `media:state` / `spotify:state` payload: the state, its cover left out when `cover_kept`.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct MediaEvent<'a> {
@@ -763,6 +797,16 @@ mod tests {
         let list = players();
         println!("{list}");
         assert!(list.is_array());
+    }
+
+    #[test]
+    fn only_spotifys_own_app_is_spotify() {
+        for id in ["Spotify.exe", "spotify.exe", "Spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"] {
+            assert!(is_spotify(id), "{id}");
+        }
+        for id in ["chrome.exe", "MSEdge", "Brave", "Spotifast.exe", "Netflix", "Liner.exe", ""] {
+            assert!(!is_spotify(id), "{id}");
+        }
     }
 
     #[test]

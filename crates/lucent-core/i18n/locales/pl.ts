@@ -269,6 +269,8 @@ export const pl: Dictionary = {
   "widget.glm.desc": "Limit 5-godzinny i MCP planu Z.ai",
   "widget.media.name": "Odtwarzacz",
   "widget.media.desc": "Okładka i sterowanie odtwarzaniem dla każdej aplikacji, domyślnie Liner",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Tylko Spotify: okładka i sterowanie, cokolwiek innego gra",
   "widget.screen-time.name": "Czas przed ekranem",
   "widget.screen-time.desc": "Dzisiejszy czas aktywności w oknach z wykresem godzinowym",
   "widget.calendar.name": "Kalendarz",

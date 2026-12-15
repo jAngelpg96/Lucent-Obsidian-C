@@ -269,6 +269,8 @@ export const ja: Dictionary = {
   "widget.glm.desc": "Z.ai コーディングプランの5時間・MCP 割り当て",
   "widget.media.name": "再生中",
   "widget.media.desc": "どのアプリでもジャケットと再生コントロール。Liner を優先",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Spotify 専用：ほかの再生に関係なくジャケットと操作",
   "widget.screen-time.name": "スクリーンタイム",
   "widget.screen-time.desc": "今日の前面表示時間を1時間ごとのバーで",
   "widget.calendar.name": "カレンダー",

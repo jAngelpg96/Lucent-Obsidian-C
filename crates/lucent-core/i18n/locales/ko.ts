@@ -269,6 +269,8 @@ export const ko: Dictionary = {
   "widget.glm.desc": "Z.ai 코딩 플랜 5시간 및 MCP 할당량",
   "widget.media.name": "지금 재생 중",
   "widget.media.desc": "모든 앱의 앨범 커버와 재생 컨트롤, Liner 우선",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Spotify 전용: 다른 앱이 재생 중이어도 커버와 컨트롤",
   "widget.screen-time.name": "스크린 타임",
   "widget.screen-time.desc": "오늘 앞에 띄워 둔 시간을 시간별 막대로",
   "widget.calendar.name": "캘린더",

@@ -269,6 +269,8 @@ export const pt: Dictionary = {
   "widget.glm.desc": "Cota de 5 horas e MCP do plano de código da Z.ai",
   "widget.media.name": "Tocando agora",
   "widget.media.desc": "Capa e controles de reprodução para qualquer app, Liner primeiro",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Só o Spotify: capa e controles, não importa o que mais toque",
   "widget.screen-time.name": "Tempo de tela",
   "widget.screen-time.desc": "Tempo em primeiro plano hoje, com barras por hora",
   "widget.calendar.name": "Calendário",

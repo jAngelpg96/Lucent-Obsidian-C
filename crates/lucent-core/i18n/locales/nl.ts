@@ -269,6 +269,8 @@ export const nl: Dictionary = {
   "widget.glm.desc": "Z.ai-codeerplan: quotum per 5 uur en voor MCP",
   "widget.media.name": "Nu aan het spelen",
   "widget.media.desc": "Albumhoes en afspeelknoppen voor elke app, Liner eerst",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Alleen Spotify: albumhoes en bediening, wat er ook speelt",
   "widget.screen-time.name": "Schermtijd",
   "widget.screen-time.desc": "Voorgrondtijd van vandaag met balken per uur",
   "widget.calendar.name": "Agenda",

@@ -269,6 +269,8 @@ export const uk: Dictionary = {
   "widget.glm.desc": "5-годинна квота й MCP тарифу Z.ai для коду",
   "widget.media.name": "Зараз грає",
   "widget.media.desc": "Обкладинка й керування відтворенням для будь-якого застосунку, Liner у пріоритеті",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "Лише Spotify: обкладинка й керування, хоч би що ще грало",
   "widget.screen-time.name": "Екранний час",
   "widget.screen-time.desc": "Час активних вікон сьогодні з погодинними стовпцями",
   "widget.calendar.name": "Календар",

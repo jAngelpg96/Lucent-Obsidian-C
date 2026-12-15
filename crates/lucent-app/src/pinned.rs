@@ -146,7 +146,7 @@ impl Pinned {
         let mut panel = Panel::new(event_loop, gpus, saved.pos, c, (c.1 * 0.36).round(), lang, "LucentObsidianPinned", exclude)?;
         panel.instance = saved.item.instance.clone();
         // The music widget pulled off the bar stays over every other app.
-        crate::overlay::keep_on_top(panel.hwnd, !saved.desk && (saved.item.widget == "media" || saved.notch));
+        crate::overlay::keep_on_top(panel.hwnd, !saved.desk && (crate::widgets::media::is_player(&saved.item.widget) || saved.notch));
         if saved.desk {
             panel.radius = 22.0;
         }
@@ -181,7 +181,7 @@ impl Pinned {
         self.hover = false;
         self.grow = 0.0;
         self.big = false;
-        crate::overlay::keep_on_top(self.panel.hwnd, on || self.item.widget == "media");
+        crate::overlay::keep_on_top(self.panel.hwnd, on || crate::widgets::media::is_player(&self.item.widget));
         let c = card(&self.item, size);
         if on {
             self.layout_notch(size);
@@ -206,7 +206,7 @@ impl Pinned {
     fn layout_notch(&mut self, size: &Size) {
         let rest = card(&self.item, size);
         self.rest = rest;
-        let open = if self.item.widget == "media" { BIG } else { (rest.0 + GROW.0, rest.1 + GROW.1) };
+        let open = if crate::widgets::media::is_player(&self.item.widget) { BIG } else { (rest.0 + GROW.0, rest.1 + GROW.1) };
         let win = (open.0, open.1 + TUCK);
         let radius = (rest.1 * 0.5).min(TUCK).round();
         let s = self.panel.scale;
@@ -274,7 +274,7 @@ impl Pinned {
         self.hover = false;
         self.grow = 0.0;
         self.big = false;
-        crate::overlay::keep_on_top(self.panel.hwnd, self.item.widget == "media");
+        crate::overlay::keep_on_top(self.panel.hwnd, crate::widgets::media::is_player(&self.item.widget));
         self.release_notch(self.rest);
     }
 
@@ -291,7 +291,7 @@ impl Pinned {
                 self.grow = target;
             }
             easing = self.grow != target;
-            self.big = self.item.widget == "media" && self.grow > 0.6;
+            self.big = crate::widgets::media::is_player(&self.item.widget) && self.grow > 0.6;
             self.layout_notch(style.size);
         }
         if self.desk {
@@ -327,7 +327,7 @@ impl Pinned {
         });
         // A click on the media card switches between the bar tile and the large player.
         frame.moving |= easing;
-        if toggle && self.item.widget == "media" && !self.notch {
+        if toggle && crate::widgets::media::is_player(&self.item.widget) && !self.notch {
             self.big = !self.big;
             let c = if self.big { (BIG.0, BIG.1) } else { card(&self.item, &style.size) };
             self.panel.radius = if self.big { 22.0 } else { (c.1 * 0.36).round() };

@@ -269,6 +269,8 @@ export const fa: Dictionary = {
   "widget.glm.desc": "سهمیه ۵ ساعته و MCP طرح کدنویسی Z.ai",
   "widget.media.name": "در حال پخش",
   "widget.media.desc": "جلد آلبوم و کنترل‌های پخش برای هر برنامه، اول Liner",
+  "widget.spotify.name": "Spotify",
+  "widget.spotify.desc": "فقط Spotify: جلد و کنترل‌ها، هر چه دیگر پخش شود",
   "widget.screen-time.name": "زمان صفحه",
   "widget.screen-time.desc": "زمان پیش‌زمینه امروز با نمودار ساعتی",
   "widget.calendar.name": "تقویم",
