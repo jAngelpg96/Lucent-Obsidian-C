@@ -108,3 +108,15 @@ jobs:
           cat latest.json
           printf '%s\n\nSHA-256: `%s`\n' "$notes" "$sha" > notes.md
           gh release create "v$VERSION" "setup/$name" latest.json --target "$GITHUB_SHA" --latest --title "Lucent $VERSION" --notes-file notes.md
+
+  # The release before this one, on a clean Windows, has to take this one by itself.
+  self-update:
+    needs: [windows, release]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-self-update.ps1 -Version ${{ needs.windows.outputs.version }}
