@@ -393,6 +393,24 @@ fn start_icon_thread(proxy: EventLoopProxy<UserEvent>) -> Sender<String> {
     tx
 }
 
+/// See `apps_enum::repair_store_pins`; a repaired pin keeps its place and the picture chosen for it.
+fn repair_store_pins(db: &Db, settings: &mut Settings) {
+    let mut pins = apps_enum::pins();
+    let changed = apps_enum::repair_store_pins(&mut pins, apps_enum::store_target);
+    if changed.is_empty() || apps_enum::save_pins(db, pins).is_err() {
+        return;
+    }
+    for (old, new) in changed {
+        for id in settings.app_order.iter_mut().filter(|id| id.eq_ignore_ascii_case(&old)) {
+            *id = new.clone();
+        }
+        if let Some(picture) = settings.app_icons.remove(&old) {
+            settings.app_icons.insert(new, picture);
+        }
+    }
+    let _ = settings.save(db);
+}
+
 /// The desktop's « Juegos » folder, pinned once after the last pinned app, with the gamepad. Unpinned later, it stays so.
 fn pin_games_folder(db: &Db, settings: &mut Settings) {
     const DONE: &str = "games_folder_pinned";
@@ -4305,6 +4323,7 @@ fn main() {
     };
     apps_enum::load_pins(&db);
     let mut settings = Settings::load(&db);
+    repair_store_pins(&db, &mut settings);
     pin_games_folder(&db, &mut settings);
     if let Some(theme) = &options.theme {
         settings.theme = theme.clone();

@@ -763,7 +763,8 @@ pub fn list_apps() -> Vec<AppEntry> {
                     (None, true) => format!("hwnd:{}", first.hwnd.0 as i64),
                     (None, false) => first.exe.clone(),
                 },
-                exe_path.clone(),
+                // A Store app starts by its identity: its file sits in a protected folder that also changes with each update.
+                first.aumid.as_ref().map(|aumid| format!("{}{aumid}", APPS_FOLDER_PREFIX)).or_else(|| exe_path.clone()),
             ),
         };
         out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active });
@@ -804,6 +805,57 @@ fn pin_exe(pin: &Pin) -> Option<String> {
     let file = pin.target.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     (file == "file explorer.lnk" || file == "explorer.lnk")
         .then(|| format!(r"{}\explorer.exe", std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())))
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    const EXE: &str = r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2587.9.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe";
+
+    #[test]
+    fn a_store_apps_file_names_its_family() {
+        assert_eq!(store_family(EXE).as_deref(), Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm"));
+        assert_eq!(store_family(&EXE.to_lowercase()).as_deref(), Some("5319275a.whatsappdesktop_cv1g1gvanyjgm"));
+        for other in [r"C:\Program Files\Git\git.exe", r"C:\Users\a\AppData\Local\Microsoft\WindowsApps\wt.exe", "shell:AppsFolder\\x_y!App", "Steam.lnk"] {
+            assert_eq!(store_family(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_pin_on_a_store_apps_file_becomes_a_pin_on_the_app() {
+        let app = "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
+        let mut pins = with_pin(with_pin(Vec::new(), EXE.into(), "WhatsApp".into(), EXE.into(), Some(EXE.into())), "Steam.lnk".into(), "Steam".into(), "Steam.lnk".into(), Some("steam.exe".into()));
+        let changed = repair_store_pins(&mut pins, |t| store_family(t).map(|_| app.to_string()));
+        assert_eq!(changed, [(EXE.to_string(), app.to_string())]);
+        assert_eq!((pins[0].target.as_str(), pins[0].icon_key.as_str(), pins[0].exe.as_deref()), (app, app, None));
+        assert_eq!((pins[1].target.as_str(), pins[1].exe.as_deref()), ("Steam.lnk", Some("steam.exe")));
+        assert!(repair_store_pins(&mut pins, |t| store_family(t).map(|_| app.to_string())).is_empty(), "once");
+    }
+
+    /// A Store app started from its file's path, as an old pin did: `cargo test -p lucent-core live_package -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_package_starts_from_its_files_path() {
+        use crate::win32::tray_icons::processes;
+        let running = || processes().into_iter().map(|(_, p)| p).find(|p| p.contains("\\windowsapps\\microsoft.windowsterminal_") && p.ends_with("windowsterminal.exe"));
+        if activate_packaged_on_sta("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App").is_err() {
+            println!("no Store app to try on this machine");
+            return;
+        }
+        let wait = |up: bool| (0..60).any(|_| {
+            std::thread::sleep(Duration::from_millis(250));
+            running().is_some() == up
+        });
+        assert!(wait(true));
+        let path = running().unwrap();
+        println!("{path} -> {:?}", store_target(&path));
+        assert!(store_target(&path).is_some_and(|t| t.eq_ignore_ascii_case("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")));
+        let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/IM", "WindowsTerminal.exe"]).output();
+        assert!(wait(false), "closed");
+        assert_eq!(launch(&path), Ok(()));
+        assert!(wait(true), "it opens again");
+    }
 }
 
 #[cfg(test)]
@@ -1297,6 +1349,7 @@ pub fn launch_new_window(target: &str) -> Result<(), String> {
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
+        let target = store_target(&target).unwrap_or(target);
         if let Some(aumid) = target.strip_prefix(APPS_FOLDER_PREFIX) {
             if let Some(exe) = known_folder_exe(aumid) {
                 return shell_open(&exe, new_window_flag(&exe));
@@ -1532,7 +1585,73 @@ fn on_launch_thread(job: impl FnOnce() -> Result<(), String> + Send + 'static) -
 
 const LAUNCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The package family of a file inside a Store app's folder:
+/// `…\WindowsApps\5319275A.WhatsAppDesktop_2.2587.9.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe` -> `5319275A.WhatsAppDesktop_cv1g1gvanyjgm`.
+fn store_family(path: &str) -> Option<String> {
+    let at = path.to_ascii_lowercase().find("\\windowsapps\\")? + "\\windowsapps\\".len();
+    let (folder, _) = path.get(at..)?.split_once('\\')?;
+    // Name_Version_Architecture_Resource_Publisher; the resource is mostly empty.
+    let parts: Vec<&str> = folder.split('_').collect();
+    (parts.len() == 5 && !parts[0].is_empty() && !parts[4].is_empty()).then(|| format!("{}_{}", parts[0], parts[4]))
+}
+
+/// `shell:AppsFolder\<AUMID>` of the installed Store app a file belongs to, whatever version the path names. None for any
+/// other file, and once the app is uninstalled.
+pub fn store_target(path: &str) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Storage::Packaging::Appx::{
+        ClosePackageInfo, FindPackagesByPackageFamily, GetPackageApplicationIds, OpenPackageInfoByFullName, PACKAGE_FILTER_HEAD,
+    };
+    use windows::core::PWSTR;
+    let family = wide(&store_family(path)?);
+    let family = PCWSTR(family.as_ptr());
+    unsafe {
+        let (mut count, mut chars) = (0u32, 0u32);
+        let _ = FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &mut count, None, &mut chars, None, None);
+        if count == 0 {
+            return None;
+        }
+        let (mut names, mut text) = (vec![PWSTR::null(); count as usize], vec![0u16; chars as usize]);
+        if FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &mut count, Some(names.as_mut_ptr()), &mut chars, Some(PWSTR(text.as_mut_ptr())), None) != ERROR_SUCCESS {
+            return None;
+        }
+        names.iter().take(count as usize).find_map(|name| {
+            let mut info = std::ptr::null_mut();
+            if OpenPackageInfoByFullName(PCWSTR(name.0), None, &mut info) != ERROR_SUCCESS {
+                return None;
+            }
+            let (mut bytes, mut apps) = (0u32, 0u32);
+            let _ = GetPackageApplicationIds(info, &mut bytes, None, Some(&mut apps));
+            // Pointers first, then the text they point at: u64 keeps them aligned.
+            let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
+            let ok = apps > 0 && GetPackageApplicationIds(info, &mut bytes, Some(buf.as_mut_ptr() as *mut u8), Some(&mut apps)) == ERROR_SUCCESS;
+            let id = if ok && apps > 0 { (*(buf.as_ptr() as *const PWSTR)).to_string().ok() } else { None };
+            let _ = ClosePackageInfo(info);
+            id.map(|id| format!("{APPS_FOLDER_PREFIX}{id}"))
+        })
+    }
+}
+
+/// Pins made while a Store app was running named its file, which cannot be started: they name the app instead.
+/// Returns the targets that changed, old and new.
+pub fn repair_store_pins(pins: &mut [Pin], resolve: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut changed = Vec::new();
+    for pin in pins {
+        let Some(new) = resolve(&pin.target) else { continue };
+        let old = std::mem::replace(&mut pin.target, new.clone());
+        if pin.icon_key.eq_ignore_ascii_case(&old) {
+            pin.icon_key = new.clone();
+        }
+        // Its windows are found by identity from now on.
+        pin.exe = None;
+        changed.push((old, new));
+    }
+    changed
+}
+
 fn launch_on_sta(target: &str) -> Result<(), String> {
+    let store = store_target(target);
+    let target = store.as_deref().unwrap_or(target);
     // The click on the dock was the last input, so this process may set the foreground: pass that
     // right on. The dock is never activated, and a consent prompt or window requested from the
     // background only flashes a button on the (hidden) taskbar: the "nothing happens" launch bug.
