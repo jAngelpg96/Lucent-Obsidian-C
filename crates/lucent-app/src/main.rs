@@ -23,6 +23,7 @@
 mod ambiance;
 mod automations;
 mod diag;
+mod corner;
 mod dock;
 mod floating;
 mod genie_gpu;
@@ -1840,6 +1841,7 @@ impl App {
         self.settings_panel = None;
         self.wizard = None;
         genie::set_title_bar_hook(false);
+        corner::stop();
         self.bars.clear();
         // The taskbar and the work areas come back before anything else can go wrong.
         self.taskbar = None;
@@ -2171,7 +2173,7 @@ impl App {
         let s = &self.settings;
         // Kept on the other screens, the covered one's bar is still a rest at the edge away.
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
-        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, fullscreen_reveal: keep_others, keep_others };
+        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: keep_others, keep_others };
         self.watch.set_docks(docks, rules);
     }
 
@@ -2893,7 +2895,7 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position) {
+            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, new.show_on_bare_desktop, &new.position) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, old.show_on_bare_desktop, &old.position) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
@@ -4299,6 +4301,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
     shell::start_sentinel(proxy.clone());
     let watch = watch::start(proxy.clone());
+    corner::start();
     let (wake, wake_rx) = mpsc::channel();
     start_apps_thread(proxy.clone(), wake_rx);
     let icons = start_icon_thread(proxy.clone());

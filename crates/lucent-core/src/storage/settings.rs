@@ -208,6 +208,9 @@ pub struct Settings {
     /// « Seulement sur le bureau » (Lucent 2.1.5 key): the dock shows only while the desktop (or Lucent itself) is in
     /// front, hidden over every app window; the docked edge still reveals it. Off by default.
     pub desktop_only: bool,
+    /// A screen with no app window on it (all closed, minimized, or « Show desktop ») keeps its bar on screen even with
+    /// auto-hide. On by default.
+    pub show_on_bare_desktop: bool,
     /// Which GPU the docks render on: "auto" (the one scanning out each monitor) | "integrated" (force the iGPU) |
     /// "discrete" (force the discrete card). Anything else loads as "auto".
     pub gpu_preference: String,
@@ -381,6 +384,7 @@ impl Default for Settings {
             hide_on_fullscreen: true,
             hide_on_maximized: false,
             desktop_only: false,
+            show_on_bare_desktop: true,
             gpu_preference: "auto".into(),
             keep_other_screens: false,
             lock_widgets: false,

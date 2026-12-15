@@ -14,7 +14,8 @@ pub enum Node {
     /// « No apps » placeholder.
     Empty,
     Separator,
-    /// « Show desktop » strip at the far end.
+    /// « Show desktop » strip at the far end: not placed any more, the button is the screen's own corner (`corner`).
+    #[allow(dead_code)]
     Desktop,
     /// A widget tile, by index in the dock's widget list.
     Widget(usize),
@@ -90,7 +91,6 @@ pub fn slot_width(size: &Size) -> f32 {
 }
 
 pub const SLOT_GAP: f32 = 2.0;
-pub const DESKTOP_W: f32 = 14.0;
 
 /// `start_ratio`: the Start button's width in tiles (1..4, `startButtonWidth`); `strip`: the layout entries;
 /// `empty_w`: width of the « No apps » text, used when the app strip has no apps. Strip entries are `--lb-gap` apart;
@@ -132,7 +132,6 @@ pub fn dock(size: &Size, start_ratio: f32, start_slot: usize, strip: &[Strip], e
     if slot > 0 && slot == strip.len() {
         children.push(Child { node: Node::Start, w: start_w, before: if first { 0.0 } else { size.gap }, after: 0.0 });
     }
-    children.push(Child { node: Node::Desktop, w: DESKTOP_W, before: 2.0, after: 0.0 });
     row(&children, 1.0 + size.pad_x, rtl)
 }
 
@@ -160,12 +159,12 @@ mod tests {
     fn the_bar_matches_the_webview_boxes() {
         let s = size("medium");
         let l = dock(&s, 1.0, 0, &[Strip::Apps(3)], 0.0, false);
-        // 1 + 10 | 36 + 6 | 3 x 42 + 2 x 2 | 8 + 1 + 8 | 2 + 14 | 10 + 1
-        assert_eq!(l.width, 11.0 + 42.0 + 130.0 + 17.0 + 16.0 + 11.0);
+        // 1 + 10 | 36 + 6 | 3 x 42 + 2 x 2 | 8 + 1 + 8 | 10 + 1
+        assert_eq!(l.width, 11.0 + 42.0 + 130.0 + 17.0 + 11.0);
         assert_eq!(l.get(Node::Start), Some(Placed { node: Node::Start, x: 11.0, w: 36.0 }));
         assert_eq!(l.get(Node::App(0)).map(|p| p.x), Some(53.0));
         assert_eq!(l.get(Node::App(1)).map(|p| p.x), Some(97.0));
-        assert_eq!(l.get(Node::Desktop).map(|p| p.x + p.w), Some(l.width - 11.0));
+        assert_eq!(l.get(Node::Desktop), None, "the show-desktop button is in the screen's corner");
         // A stretched Start button pushes the rest along.
         assert_eq!(dock(&s, 2.5, 0, &[Strip::Apps(3)], 0.0, false).width, l.width + 54.0);
         // Widgets follow the separator, a gap apart; a hidden one (0 px) takes no room.

@@ -208,6 +208,25 @@ pub fn is_wallpaper_path(path: &str) -> bool {
         || p.contains("\\lively wallpaper\\")
 }
 
+/// `is_wallpaper_path` for a process, remembered for the last ones asked (every window on screen asks, 5 times a second).
+pub fn is_wallpaper_pid(pid: u32) -> bool {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+    if let Ok(seen) = SEEN.lock() {
+        if let Some((_, wallpaper)) = seen.iter().find(|(p, _)| *p == pid) {
+            return *wallpaper;
+        }
+    }
+    let wallpaper = super::apps_enum::process_image_path(pid).is_some_and(|p| is_wallpaper_path(&p));
+    if let Ok(mut seen) = SEEN.lock() {
+        if seen.len() >= 64 {
+            seen.clear(); // pids come back for other programs
+        }
+        seen.push((pid, wallpaper));
+    }
+    wallpaper
+}
+
 /// (`is_game_path`, `is_wallpaper_path`) for a process, remembered per pid (the foreground poll runs every 150 ms).
 fn kind_pid(pid: u32) -> (bool, bool) {
     use std::sync::Mutex;

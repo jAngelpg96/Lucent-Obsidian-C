@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
+use windows::Win32::Foundation::{RECT, CloseHandle, HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -303,6 +303,67 @@ fn is_taskbar_window(hwnd: HWND) -> bool {
             return false;
         }
         GetWindowTextLengthW(hwnd) > 0
+    }
+}
+
+/// A window this far into a screen (physical px, both ways) is on it: a maximized one spills a few px over the next.
+const ON_SCREEN_PX: i32 = 32;
+
+/// `window` really shows on `monitor`.
+fn is_on(window: RECT, monitor: RECT) -> bool {
+    window.right.min(monitor.right) - window.left.max(monitor.left) > ON_SCREEN_PX && window.bottom.min(monitor.bottom) - window.top.max(monitor.top) > ON_SCREEN_PX
+}
+
+/// Where the app windows in sight are (Lucent's own, minimized, other-desktop and click-through ones left out), top to
+/// bottom. « Show desktop » lifts the desktop above the windows without minimizing them: the list stops there.
+fn rects_in_sight() -> Vec<RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect, WS_EX_TRANSPARENT};
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Vec<RECT>) };
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let class = super::dock::class_name(hwnd);
+            if matches!(class.as_str(), "Progman" | "WorkerW") {
+                // Only the one that holds the icons is the desktop.
+                return BOOL(FindWindowExW(Some(hwnd), None, windows::core::w!("SHELLDLL_DefView"), None).is_err() as i32);
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if super::dock::SHELL_CLASSES.contains(&class.as_str()) || ex & WS_EX_TRANSPARENT.0 != 0 || !is_taskbar_window(hwnd) || cloak(hwnd) != 0 {
+                return BOOL(1);
+            }
+            let pid = window_pid(hwnd);
+            let mut r = RECT::default();
+            if pid != GetCurrentProcessId() && GetWindowRect(hwnd, &mut r).is_ok() && !super::dock::is_wallpaper_pid(pid) {
+                out.push(r);
+            }
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<RECT> = Vec::new();
+    // Stopping early reads as an error: the list is complete anyway.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut out as *mut _ as isize)) };
+    out
+}
+
+/// Per screen: no app window in sight, only the desktop.
+pub fn bare_screens(monitors: &[RECT]) -> Vec<bool> {
+    let windows = rects_in_sight();
+    monitors.iter().map(|m| !windows.iter().any(|w| is_on(*w, *m))).collect()
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_counts_on_the_screens_it_really_shows_on() {
+        let (one, two) = (RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, RECT { left: 1920, top: 0, right: 3840, bottom: 1080 });
+        let maximized = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
+        assert!(is_on(maximized, one) && !is_on(maximized, two));
+        let across = RECT { left: 1500, top: 100, right: 2300, bottom: 700 };
+        assert!(is_on(across, one) && is_on(across, two));
     }
 }
 

@@ -909,6 +909,7 @@ fn build() -> Table {
     )
     .show = |s| s.auto_hide_dock || s.desktop_only;
     b.row(K("settings.desktopOnly"), Some("settings.desktopOnlyHint"), toggle!(desktop_only));
+    b.row(K("settings.bareDesktop"), Some("settings.bareDesktopHint"), toggle!(show_on_bare_desktop)).show = |s| s.auto_hide_dock || s.desktop_only;
     b.row(
         K("settings.windowOverlap"),
         Some("settings.windowOverlapHint"),

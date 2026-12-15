@@ -24,6 +24,8 @@ fn buttons_down() -> bool {
 }
 
 const FULLSCREEN_POLL: Duration = Duration::from_millis(150);
+/// How often the windows on each screen are looked at (a foreground change looks at once).
+const BARE_POLL: Duration = Duration::from_millis(200);
 const MONITOR_POLL: Duration = Duration::from_millis(500);
 /// Cursor polls stay fast within this many physical px of a dock (as the Tauri watcher's `POLL_NEAR_PX`).
 const NEAR_PX: i32 = 240;
@@ -82,6 +84,7 @@ struct State {
     edge: Option<DockEdge>,
     /// « Seulement sur le bureau »: an app window in front slides the dock away like auto-hide.
     desktop_only: bool,
+    show_on_bare_desktop: bool,
     /// Over a fullscreen app, the cursor resting at the docked edge brings the dock back until it leaves.
     fullscreen_reveal: bool,
     keep_others: bool,
@@ -97,6 +100,8 @@ pub struct Rules {
     pub game_mode: bool,
     pub edge: DockEdge,
     pub desktop_only: bool,
+    /// A screen with no app window in sight keeps its dock, auto-hide or not.
+    pub show_on_bare_desktop: bool,
     pub fullscreen_reveal: bool,
     /// Only the screen a game or fullscreen app covers loses its dock, and for as long as it is covered.
     pub keep_others: bool,
@@ -115,6 +120,7 @@ impl Watch {
         s.generation += 1;
         (s.docks, s.auto_hide, s.hide_on_fullscreen, s.edge, s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others) = (docks, r.auto_hide, r.hide_on_fullscreen, Some(r.edge), r.desktop_only, r.fullscreen_reveal, r.game_mode, r.keep_others);
         s.hide_on_maximized = r.hide_on_maximized;
+        s.show_on_bare_desktop = r.show_on_bare_desktop;
         drop(s);
         self.poke();
     }
@@ -183,11 +189,13 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut monitors = monitor_rects();
     let mut last_tick = Instant::now();
     let mut was_gaming = false;
+    let (mut bare, mut bare_at): (Vec<bool>, Option<Instant>) = (Vec::new(), None);
     loop {
-        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others) = {
+        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, show_bare) = {
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
+                bare_at = None;
                 per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
@@ -195,7 +203,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     st.auto = AutoHide::default();
                 }
             }
-            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others)
+            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others, s.show_on_bare_desktop)
         };
         let now = Instant::now();
         let front = unsafe { GetForegroundWindow() };
@@ -205,6 +213,14 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         let cursor = crate::overlay::cursor().map(|(x, y)| POINT { x, y });
         // An app window in front: a desktop-only dock slides away (the edge still brings it back).
         let app_in_front = desktop_only && !desktop_in_front(fg.as_ref());
+        // Screens that show nothing but the desktop: their dock stays, whatever is in front on another one.
+        if !(show_bare && (auto_hide || desktop_only)) {
+            bare.clear();
+            bare_at = None;
+        } else if bare_at.is_none_or(|t| now.duration_since(t) >= BARE_POLL) {
+            bare = lucent_core::win32::apps_enum::bare_screens(&docks.iter().map(|d| d.monitor).collect::<Vec<_>>());
+            bare_at = Some(now);
+        }
         // Genie lock: the dock stays put while a window pours into it or back out (its icon is the target).
         let genie = lucent_core::win32::genie::busy();
         let mut fast = false;
@@ -274,7 +290,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 }
             }
             // Edge hover never reveals over a fullscreen app (aim flicks).
-            let hides = auto_hide || app_in_front;
+            let hides = (auto_hide || app_in_front) && !bare.get(i).copied().unwrap_or(false);
             // A menu, card or drag left open with the pointer away, no button down and another app in front.
             let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;
             let left_open = (hides || full) && d.hold && !genie && !buttons_down() && fg.as_ref().is_none_or(|f| !f.own_process) && cursor.is_some_and(|c| !near_any(c, &d.rects, margin));
@@ -320,7 +336,11 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         let wait = if fast { AUTO_HIDE_POLL } else if !auto_hide && !desktop_only { FULLSCREEN_POLL } else { AUTO_HIDE_IDLE_POLL };
         match poke.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) => return,
-            _ => while poke.try_recv().is_ok() {},
+            Ok(()) => {
+                while poke.try_recv().is_ok() {}
+                bare_at = None;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
