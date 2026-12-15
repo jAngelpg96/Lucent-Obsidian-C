@@ -1,11 +1,11 @@
 //! « Show desktop » in the bottom-right corner of every screen, whatever the bar does (hidden, short, on another edge).
 //! One tiny window per screen, on a thread of its own: invisible until the cursor is on it, never activated, above the
-//! bar. It steps aside for a fullscreen app or a game in front on its screen, so a game never loses a click to it.
+//! bar. It steps aside for a fullscreen app or game in front on its screen, so a game never loses a click to it.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use lucent_core::win32::apps_enum;
-use lucent_core::win32::dock::{d3d_fullscreen, foreground_info, should_hide_for};
+use lucent_core::win32::dock::{d3d_fullscreen, foreground_info, game_fullscreen, should_hide_for};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -116,7 +116,7 @@ fn sync(corners: &mut Vec<Corner>) {
     let d3d = fg.is_some() && d3d_fullscreen();
     let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
     for c in corners.iter() {
-        let busy = should_hide_for(fg.as_ref(), c.monitor, d3d) || fg.as_ref().is_some_and(|f| f.game && !f.own_process && f.monitor == c.monitor);
+        let busy = should_hide_for(fg.as_ref(), c.monitor, d3d) || (game_fullscreen(fg.as_ref(), d3d) && fg.as_ref().is_some_and(|f| f.monitor == c.monitor));
         let shown = unsafe { IsWindowVisible(c.hwnd) }.as_bool();
         if busy {
             if shown {

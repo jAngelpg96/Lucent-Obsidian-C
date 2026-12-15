@@ -159,7 +159,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.showLyrics", "Show lyrics", "Afficher les paroles"),
     ("settings.showLyricsHint", "The floating player shows the current line of the song. Sends the artist and title to lrclib.net.", "Le lecteur flottant affiche la ligne en cours de la chanson. Envoie l'artiste et le titre à lrclib.net."),
     ("settings.keepOtherScreens", "Keep the bar on the other screens", "Garder la barre sur les autres écrans"),
-    ("settings.keepOtherScreensHint", "A game or fullscreen app hides the bar only on its own screen, even while you use another one. Rest the cursor on the screen edge to open it there.", "Un jeu ou une application en plein écran masque la barre seulement sur son écran, même quand vous en utilisez un autre. Laissez le curseur au bord de l'écran pour l'y ouvrir."),
+    ("settings.keepOtherScreensHint", "A game or fullscreen app hides the bar only on its own screen, even while you use another one.", "Un jeu ou une application en plein écran masque la barre seulement sur son écran, même quand vous en utilisez un autre."),
     ("settings.font", "Font", "Police"),
     ("settings.lockWidgets", "Lock widgets", "Verrouiller les widgets"),
     ("settings.unlockWidgets", "Unlock widgets", "Déverrouiller les widgets"),

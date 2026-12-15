@@ -2171,9 +2171,10 @@ impl App {
     fn sync_watch(&self) {
         let docks = self.bars.iter().map(|b| watch::Dock { monitor: b.monitor_rect, window: b.window_rect, rects: Vec::new(), scale: b.scale, hold: false, revealed: false, hwnd: b.hwnd.0 as isize, edge: Some(DockEdge::parse(&b.dock.settings.position)) }).collect();
         let s = &self.settings;
-        // Kept on the other screens, the covered one's bar is still a rest at the edge away.
+        // Kept on the other screens; over the covered one, only the (hidden) edge setting brings the bar up, so reaching for
+        // a video's own controls or aiming low in a game never does.
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
-        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: keep_others, keep_others };
+        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: s.fullscreen_dwell_reveal, keep_others };
         self.watch.set_docks(docks, rules);
     }
 

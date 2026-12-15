@@ -145,6 +145,46 @@ pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_full
     !fg.has_caption || d3d_fullscreen || fg.rect == fg.monitor
 }
 
+/// « Mode jeu » steps in: a game is in front and has the whole screen. A game in a window (the League of Legends and Riot
+/// clients, a windowed game) is a window like any other, and the bar stays within reach.
+pub fn game_fullscreen(fg: Option<&ForegroundInfo>, d3d_fullscreen: bool) -> bool {
+    let Some(f) = fg.filter(|f| f.game) else { return false };
+    // Some borderless games miss the screen by a pixel or two.
+    let near = |a: i32, b: i32| (a - b).abs() <= 2;
+    let (r, m) = (f.rect, f.monitor);
+    let rect = if near(r.left, m.left) && near(r.top, m.top) && near(r.right, m.right) && near(r.bottom, m.bottom) { m } else { r };
+    should_hide_for(Some(&ForegroundInfo { rect, ..f.clone() }), m, d3d_fullscreen)
+}
+
+#[cfg(test)]
+mod game_fullscreen_tests {
+    use super::*;
+
+    const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    fn game(rect: RECT, zoomed: bool, framed: bool) -> ForegroundInfo {
+        ForegroundInfo { class: "RiotWindowClass".into(), own_process: false, zoomed, has_caption: framed, has_thick_frame: framed, rect, monitor: SCREEN, game: true, wallpaper: false }
+    }
+
+    #[test]
+    fn only_a_game_that_takes_the_whole_screen_steps_the_bar_back() {
+        let full = |g: &ForegroundInfo| game_fullscreen(Some(g), false);
+        // Exclusive or borderless fullscreen, a pixel off, or maximized without a frame (Unreal).
+        assert!(full(&game(SCREEN, false, false)));
+        assert!(full(&game(RECT { bottom: 1081, ..SCREEN }, false, false)));
+        assert!(full(&game(RECT { top: 1, right: 1919, ..SCREEN }, false, false)));
+        assert!(full(&game(SCREEN, true, false)));
+        // Exclusive fullscreen that kept its caption style.
+        assert!(full(&game(SCREEN, false, true)));
+        // The League client: no frame, 1600 x 900 in the middle. A windowed game, and a maximized one with its title bar.
+        assert!(!full(&game(RECT { left: 160, top: 90, right: 1760, bottom: 990 }, false, false)));
+        assert!(!full(&game(RECT { left: 100, top: 100, right: 1380, bottom: 850 }, false, true)));
+        assert!(!full(&game(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, true, true)));
+        // Not a game: the other rules decide. Nothing in front: nothing to step back for.
+        assert!(!full(&ForegroundInfo { game: false, ..game(SCREEN, false, false) }) && !game_fullscreen(None, true));
+    }
+}
+
 /// Inspect a window for `should_hide_for`. `None` when it is gone or has no monitor.
 pub fn foreground_info(hwnd: HWND) -> Option<ForegroundInfo> {
     if hwnd.is_invalid() {

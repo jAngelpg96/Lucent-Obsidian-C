@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use lucent_core::win32::dock::{
     AUTO_HIDE_IDLE_POLL, AUTO_HIDE_MARGIN, AUTO_HIDE_POLL, AutoHide, AutoHideEffect, AutoHideSample, DockEdge, EdgeDwell, ForegroundInfo, SHELL_CLASSES, StaleHold, at_reveal_edge,
-    d3d_fullscreen, foreground_info, in_edge_gap, near_any, should_hide_for,
+    d3d_fullscreen, foreground_info, game_fullscreen, in_edge_gap, near_any, should_hide_for,
 };
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
@@ -96,7 +96,7 @@ pub struct Rules {
     pub auto_hide: bool,
     pub hide_on_fullscreen: bool,
     pub hide_on_maximized: bool,
-    /// « Mode jeu »: a game in front (even windowed) hides the dock on its screen.
+    /// « Mode jeu »: a fullscreen game in front hides the dock on its screen (on every screen without `keep_others`).
     pub game_mode: bool,
     pub edge: DockEdge,
     pub desktop_only: bool,
@@ -180,7 +180,9 @@ fn elsewhere(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
 /// Window `hwnd` still covers `monitor`.
 fn still_covers(hwnd: isize, monitor: RECT) -> bool {
     let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
-    (unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }) && should_hide_for(foreground_info(h).as_ref(), monitor, true)
+    let shown = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+    let info = if shown { foreground_info(h) } else { None };
+    should_hide_for(info.as_ref(), monitor, true) || (game_fullscreen(info.as_ref(), true) && info.is_some_and(|f| f.monitor == monitor))
 }
 
 fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receiver<()>, proxy: EventLoopProxy<E>) {
@@ -209,7 +211,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         let front = unsafe { GetForegroundWindow() };
         let fg = foreground_info(front);
         // SHQueryUserNotificationState only when a fullscreen hide is possible at all.
-        let d3d = hide_full && fg.is_some() && d3d_fullscreen();
+        let d3d = (hide_full || game_mode) && fg.is_some() && d3d_fullscreen();
         let cursor = crate::overlay::cursor().map(|(x, y)| POINT { x, y });
         // An app window in front: a desktop-only dock slides away (the edge still brings it back).
         let app_in_front = desktop_only && !desktop_in_front(fg.as_ref());
@@ -224,8 +226,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         // Genie lock: the dock stays put while a window pours into it or back out (its icon is the target).
         let genie = lucent_core::win32::genie::busy();
         let mut fast = false;
-        // « Mode jeu »: a game in front steps every dock back, on every screen, even in a window.
-        let gaming = game_mode && fg.as_ref().is_some_and(|f| f.game && !f.own_process);
+        // « Mode jeu »: a fullscreen game in front; one in a window (a launcher too) changes nothing.
+        let gaming = game_mode && game_fullscreen(fg.as_ref(), d3d);
         if gaming != was_gaming {
             was_gaming = gaming;
             if !send(Event::Game(gaming)) {
@@ -249,11 +251,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             } else {
                 st.cover = 0;
             }
-            // Over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock until the cursor
-            // leaves it, then it hides again. Always in « Mode jeu »: with the Windows taskbar hidden too, a game in a
-            // window otherwise left no taskbar at all (reported: « gamemode hides my taskbar and i cant get it back »). Not
-            // over a fullscreen game: aiming low brought the bar up mid-game (#73).
-            // No edge reveal over games any more (2026-12-13: nobody used it, and it brought the bar up mid-game).
+            // `fullscreen_reveal`, over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock
+            // until the cursor leaves it, then it hides again.
             if full && reveal {
                 if let Some(c) = cursor {
                     let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;

@@ -183,6 +183,7 @@ pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 
 /// Current settings document revision.
 pub const SCHEMA: u32 = 11;
+pub const FORK_SCHEMA: u32 = 1;
 /// Start button width in tiles: 4 in Lucent, five times that here (edge drag or the slider).
 pub const MAX_START_WIDTH: f64 = 20.0;
 /// The bar height a drag of its end may reach (CSS px).
@@ -358,6 +359,8 @@ pub struct Settings {
     pub glass_refraction: f64,
     /// Settings document revision, see `Settings::parse`.
     pub schema: u32,
+    /// This fork's own revisions, apart from upstream's `schema` so that merging it never mixes them up.
+    pub fork_schema: u32,
     pub pomodoro_focus_minutes: u32,
     pub pomodoro_break_minutes: u32,
     pub world_clocks: Vec<WorldClock>,
@@ -386,7 +389,7 @@ impl Default for Settings {
             desktop_only: false,
             show_on_bare_desktop: true,
             gpu_preference: "auto".into(),
-            keep_other_screens: false,
+            keep_other_screens: true,
             lock_widgets: false,
             lock_bar_size: false,
             font: "Inter".into(),
@@ -456,6 +459,7 @@ impl Default for Settings {
             dock_radius: 22.0,
             glass_refraction: 1.0,
             schema: SCHEMA,
+            fork_schema: FORK_SCHEMA,
             pomodoro_focus_minutes: 25,
             pomodoro_break_minutes: 5,
             world_clocks: vec![
@@ -497,7 +501,12 @@ impl Settings {
         // `#[serde(default)]` fills a missing `schema` with the current one, so read it raw.
         let raw = serde_json::from_str::<serde_json::Value>(json).ok();
         let stored = raw.as_ref().and_then(|v| v.get("schema").and_then(|s| s.as_u64())).unwrap_or(1) as u32;
-        let migrated = stored < SCHEMA;
+        let fork_stored = raw.as_ref().and_then(|v| v.get("forkSchema").and_then(|s| s.as_u64())).unwrap_or(0) as u32;
+        let migrated = stored < SCHEMA || fork_stored < FORK_SCHEMA;
+        if fork_stored < 1 {
+            // Fork revision 1: a game on one screen leaves the bar of the others alone. Turned off after that, it stays off.
+            settings.keep_other_screens = true;
+        }
         // The old « Bannière large » flag became a free width; it showed at about 2.5 tiles.
         if raw.as_ref().is_some_and(|v| v.get("startButtonWide") == Some(&serde_json::Value::Bool(true)) && v.get("startButtonWidth").is_none()) {
             settings.start_button_width = 2.5;
@@ -598,6 +607,7 @@ impl Settings {
             settings.theme = "frost".into();
         }
         settings.schema = SCHEMA;
+        settings.fork_schema = FORK_SCHEMA;
         (settings, migrated)
     }
 
@@ -782,6 +792,15 @@ mod tests {
     }
 
     #[test]
+    fn the_other_screens_keep_their_bar_once_and_the_choice_made_after_that_stays() {
+        let (s, changed) = Settings::parse(&format!(r#"{{"schema":{},"keepOtherScreens":false}}"#, super::SCHEMA));
+        assert!(changed && s.keep_other_screens);
+        let off = serde_json::to_string(&Settings { keep_other_screens: false, ..s }).unwrap();
+        let (s, changed) = Settings::parse(&off);
+        assert!(!changed && !s.keep_other_screens);
+    }
+
+    #[test]
     fn old_auto_hide_default_migrates_to_completely_hidden_once() {
         let (s, changed) = Settings::parse(r#"{"theme":"liquid-glass","taskbarMode":"auto_hide"}"#);
         assert!(changed);
@@ -857,7 +876,7 @@ mod tests {
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
         // A current document keeps its level (clamped) and theme.
-        let (s, changed) = Settings::parse(r#"{"schema":11,"theme":"rose","glassFrostLevel":3.0}"#);
+        let (s, changed) = Settings::parse(r#"{"schema":11,"forkSchema":1,"theme":"rose","glassFrostLevel":3.0}"#);
         assert!(!changed);
         assert_eq!((s.theme.as_str(), s.glass_frost_level), ("rose", 1.0));
         // The removed Frost White theme loads as Frost.
