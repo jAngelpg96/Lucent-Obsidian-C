@@ -700,7 +700,7 @@ fn windows_of(pids: &HashSet<u32>) -> Vec<ProcWindow> {
                 let _ = GetWindowRect(hwnd, &mut r);
                 ctx.out.push(ProcWindow {
                     hwnd,
-                    visible: IsWindowVisible(hwnd).as_bool(),
+                    visible: IsWindowVisible(hwnd).as_bool() && !hidden_by_itself(hwnd),
                     iconic: IsIconic(hwnd).as_bool(),
                     main_like: !owned && ex & WS_EX_TOOLWINDOW.0 == 0 && GetWindowTextLengthW(hwnd) > 0,
                     area: i64::from(r.right - r.left) * i64::from(r.bottom - r.top),
@@ -714,6 +714,15 @@ fn windows_of(pids: &HashSet<u32>) -> Vec<ProcWindow> {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     ctx.out
+}
+
+/// Cloaked by its own app (or its owner): « visible » to Windows, on no screen. Cloaked by the shell is another virtual
+/// desktop, where the window is really open.
+fn hidden_by_itself(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWM_CLOAKED_APP, DWM_CLOAKED_INHERITED, DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let mut cloak = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloak as *mut u32 as *mut core::ffi::c_void, 4) };
+    cloak & (DWM_CLOAKED_APP | DWM_CLOAKED_INHERITED) != 0
 }
 
 fn bring_to_front(w: &ProcWindow) {
@@ -916,8 +925,50 @@ fn is_alive(pid: u32) -> bool {
                 let _ = CloseHandle(h);
                 alive
             }
-            Err(_) => false,
+            // Out of reach (run as administrator) is not ended.
+            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
         }
+    }
+}
+
+/// Drops from `alive` the processes that end, until none is left or `time` is over.
+fn wait_for_exit(alive: &mut HashSet<u32>, time: Duration) {
+    let start = Instant::now();
+    loop {
+        alive.retain(|p| is_alive(*p));
+        if alive.is_empty() || start.elapsed() >= time {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The full name of the package a process belongs to (Store and MSIX apps).
+fn package_of(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Storage::Packaging::Appx::GetPackageFullName;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetPackageFullName(h, &mut len, Some(windows::core::PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(h);
+        (r == ERROR_SUCCESS && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
+    }
+}
+
+/// What Windows itself does to end a Store app: every process of the package.
+fn terminate_package(full_name: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{IPackageDebugSettings, PackageDebugSettings};
+    let name = wide(full_name);
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let r = CoCreateInstance::<_, IPackageDebugSettings>(&PackageDebugSettings, None, CLSCTX_INPROC_SERVER).and_then(|s| s.TerminateAllProcesses(PCWSTR(name.as_ptr())));
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        r.map_err(|e| e.message())
     }
 }
 
@@ -927,43 +978,52 @@ fn quit_target(t: &Target) -> Result<Outcome, String> {
     if pids.is_empty() {
         return Err("this app is no longer running".into());
     }
-    for w in windows_of(&pids) {
+    // The app's own windows only, shown or hidden. Its message sinks and framework windows would be destroyed under it:
+    // still running, with no icon and no window left to open.
+    for w in windows_of(&pids).into_iter().filter(|w| w.main_like) {
         unsafe {
             let _ = PostMessageW(Some(w.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
-    let start = Instant::now();
     let mut alive: HashSet<u32> = pids.clone();
-    while start.elapsed() < QUIT_GRACE {
-        alive.retain(|p| is_alive(*p));
-        if alive.is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_exit(&mut alive, QUIT_GRACE);
     let visible = windows_of(&alive).iter().filter(|w| w.visible && w.main_like).count();
     match quit_step(alive.len(), visible) {
         QuitStep::Done => Ok(Outcome::Closed),
         QuitStep::LeaveToUser => Ok(Outcome::StillOpen),
         QuitStep::Terminate => {
-            let mut denied = 0;
+            // A Store app ends as a whole (WhatsApp's page runs in processes of its own, which kept the next start from
+            // opening), unless another app of the same package is open.
+            let package = alive.iter().find_map(|p| package_of(*p));
+            if let Some(name) = &package {
+                let all: HashSet<u32> = processes().into_iter().map(|(pid, _)| pid).filter(|p| package_of(*p).as_ref() == Some(name)).collect();
+                if !windows_of(&all).iter().any(|w| w.visible && w.main_like) {
+                    if let Err(e) = terminate_package(name) {
+                        crate::diagnostics::note("tray icon", "warning", &format!("ending the package: {e}"));
+                    }
+                    wait_for_exit(&mut alive, Duration::from_millis(1500));
+                }
+            }
+            let mut why = String::new();
             for pid in &alive {
                 unsafe {
                     match OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) {
                         Ok(h) => {
-                            if TerminateProcess(h, 0).is_err() {
-                                denied += 1;
+                            if let Err(e) = TerminateProcess(h, 0) {
+                                why = e.message();
                             }
                             let _ = CloseHandle(h);
                         }
-                        Err(_) => denied += 1,
+                        Err(e) => why = e.message(),
                     }
                 }
             }
-            if denied > 0 && denied == alive.len() {
-                Err("Windows refused to close this app (it may run as administrator)".into())
-            } else {
+            // Asked to end is not ended (and one already on its way out refuses to be asked again): only its end counts.
+            wait_for_exit(&mut alive, QUIT_GRACE);
+            if alive.is_empty() {
                 Ok(Outcome::Terminated)
+            } else {
+                Err(format!("Windows could not close this app ({} process(es) left). {why}", alive.len()).trim_end().to_string())
             }
         }
     }
@@ -1214,5 +1274,24 @@ mod tests {
         assert!(!after.1 && !after.2, "an overflow window is showing");
         assert_eq!(before.3, after.3, "the cursor moved");
         drop(child);
+    }
+
+    /// A real Store app ends with all its processes: `cargo test -p lucent-core live_package -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_package_is_ended_as_a_whole() {
+        let Ok(pid) = apps_enum::activate_packaged_on_sta("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") else {
+            println!("no Store app to try on this machine");
+            return;
+        };
+        std::thread::sleep(Duration::from_secs(4));
+        let name = package_of(pid).expect("it has a package");
+        let all = || processes().into_iter().map(|(p, _)| p).filter(|p| package_of(*p).as_ref() == Some(&name)).collect::<HashSet<u32>>();
+        println!("{name}: {} process(es)", all().len());
+        assert!(!all().is_empty());
+        assert_eq!(terminate_package(&name), Ok(()));
+        let mut left = all();
+        wait_for_exit(&mut left, Duration::from_secs(5));
+        assert!(left.is_empty(), "{} left", left.len());
     }
 }

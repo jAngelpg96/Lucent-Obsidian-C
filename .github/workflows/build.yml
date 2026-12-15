@@ -40,8 +40,8 @@ jobs:
         with: { cache-directories: C:/BuildCache/lucent-optimized, cache-on-failure: true }
       # Windows Server lists no Control Panel in its AppsFolder.
       - run: cargo test --workspace --exclude glyphon -- --skip control_panel_is_in_the_index
-      # Needs a real Explorer window, which a runner can be slow to open: told in the log, never a reason to stop.
-      - run: cargo test -p lucent-core live_explorer_sort -- --ignored
+      # Need a real Explorer window and a Store app, which a runner can be slow to open: told in the log, never a reason to stop.
+      - run: cargo test -p lucent-core -- --ignored --nocapture --test-threads=1 live_explorer_sort live_package open_and_quit_act
         continue-on-error: true
       - name: NSIS
         run: |

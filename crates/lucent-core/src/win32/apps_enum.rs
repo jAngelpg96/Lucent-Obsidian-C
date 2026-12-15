@@ -1578,6 +1578,17 @@ fn known_folder_exe(aumid: &str) -> Option<String> {
     (is_exe && exe.exists()).then(|| exe.to_string_lossy().into_owned())
 }
 
+#[cfg(test)]
+pub(crate) fn activate_packaged_on_sta(aumid: &str) -> Result<u32, String> {
+    let aumid = aumid.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    on_launch_thread(move || {
+        let _ = tx.send(activate_packaged(&aumid).map_err(|e| e.to_string()));
+        Ok(())
+    })?;
+    rx.recv().map_err(|e| e.to_string())?
+}
+
 /// MSIX / Store app by AUMID (also brings a running instance to the front).
 fn activate_packaged(aumid: &str) -> windows::core::Result<u32> {
     use windows::Win32::System::Com::CLSCTX_LOCAL_SERVER;
