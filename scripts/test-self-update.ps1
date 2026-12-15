@@ -8,7 +8,9 @@ $before = $tags | Where-Object { $_ -ne "v$Version" } | Select-Object -First 1
 if (-not $before) { Write-Host "no earlier release: nothing to test"; exit 0 }
 gh release download $before --pattern "*-setup.exe" --dir old
 $setup = (Get-ChildItem old -Filter "*-setup.exe").FullName
-Start-Process $setup "/S /RELAUNCH" -Wait
+# Not -Wait: it would also wait for Lucent itself, which the installer starts.
+$p = Start-Process $setup "/S /RELAUNCH" -PassThru
+if (-not $p.WaitForExit(180000)) { throw "the installer does not end" }
 $exe = "$env:LOCALAPPDATA\Lucent Obsidian\lucent-obsidian.exe"
 function Installed { (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion }
 Write-Host "installed $before ($(Installed))"
