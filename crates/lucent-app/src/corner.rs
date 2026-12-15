@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetMessageW, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MSG, PostThreadMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetMessageW, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MSG, PostThreadMessageW,
     RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
 };
@@ -136,7 +136,8 @@ fn sync(corners: &mut Vec<Corner>) {
 pub fn start() {
     let _ = std::thread::Builder::new().name("lucent-corner".into()).spawn(|| unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return };
-        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance.into(), lpszClassName: w!("LucentCorner"), hbrBackground: CreateSolidBrush(COLORREF(0x00FF_FFFF)), ..Default::default() };
+        // Without a cursor of its own the class shows this thread's first one: the busy circle.
+        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: w!("LucentCorner"), hbrBackground: CreateSolidBrush(COLORREF(0x00FF_FFFF)), ..Default::default() };
         if RegisterClassW(&class) == 0 {
             return;
         }
