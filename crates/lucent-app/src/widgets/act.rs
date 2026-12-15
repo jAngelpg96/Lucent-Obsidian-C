@@ -278,13 +278,14 @@ fn fetch(need: Need, host: &HostRef) -> Value {
             // A device that tells no charge is listed too (`battery` null): the flyout says so.
             let mut l: Vec<Value> = bluetooth::connected_with_battery().into_iter().map(|d| serde_json::json!({ "name": d.name, "kind": d.kind, "battery": d.battery, "charging": false })).collect();
             l.extend(lucent_core::win32::hidpp::batteries().iter().map(value));
+            l.extend(lucent_core::win32::hyperx::batteries().iter().map(value));
             // An Xbox pad over Bluetooth is already there, with its exact charge.
             if !l.iter().any(|d| d["kind"] == "controller" && d["battery"].is_number()) {
                 l.retain(|d| d["kind"] != "controller" || !d["name"].as_str().is_some_and(|n| n.to_lowercase().contains("xbox")));
                 l.extend(bluetooth::xbox_pads().into_iter().map(|b| serde_json::json!({ "name": "Controller", "kind": "controller", "battery": b, "charging": false, "about": true })));
             }
             // Known charges first: the tile shows the first ones.
-            l.sort_by_key(|d| d["battery"].is_null());
+            l.sort_by_key(|d| d["battery"].is_null() && d["charging"] != true);
             Value::Array(l)
         }
         Need::Mixer => audio::sessions().map(|l| value(&l)).unwrap_or_default(),

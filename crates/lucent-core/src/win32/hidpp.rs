@@ -47,8 +47,11 @@ pub struct HidBattery {
     pub name: String,
     /// "keyboard" | "mouse" | "audio" | "controller" | "other" (the `bluetooth::kind_of` vocabulary).
     pub kind: &'static str,
-    pub battery: u8,
+    /// None while charging, for a device that only tells its voltage.
+    pub battery: Option<u8>,
     pub charging: bool,
+    /// The charge is an estimate.
+    pub about: bool,
 }
 
 /// HID++ device type (feature 0x0005 getDeviceType) -> icon kind.
@@ -169,12 +172,18 @@ impl Dev {
         let nt = self.feature(idx, NAME_TYPE);
         let name = nt.and_then(|f| self.name(idx, f)).unwrap_or_else(|| "Logitech".into());
         let kind = nt.and_then(|f| self.call(idx, f, 2, &[])).map_or("other", |p| kind_of_type(p[0]));
-        Some(HidBattery { name, kind, battery: level.min(100), charging })
+        Some(HidBattery { name, kind, battery: Some(level.min(100)), charging, about: false })
     }
 }
 
 /// Paths of Logitech HID collections that take 20-byte output reports (HID++ long).
 fn long_collections() -> Vec<Vec<u16>> {
+    collections(&["vid_046d"], |caps| caps.UsagePage >= 0xFF00 && caps.OutputReportByteLength == 20)
+}
+
+/// Paths of the HID collections of the devices `ids` names (as in their path, lower case) whose capabilities are `wanted`.
+/// No other device is touched, and none is opened for reading or writing here.
+pub(super) fn collections(ids: &[&str], wanted: impl Fn(&HIDP_CAPS) -> bool) -> Vec<Vec<u16>> {
     let mut out = Vec::new();
     unsafe {
         let guid = HidD_GetHidGuid();
@@ -201,7 +210,8 @@ fn long_collections() -> Vec<Vec<u16>> {
             let p = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
             let len = (0..).take_while(|&i| *p.add(i) != 0).count();
             let path: Vec<u16> = std::slice::from_raw_parts(p, len + 1).to_vec();
-            if !String::from_utf16_lossy(&path).to_ascii_lowercase().contains("vid_046d") {
+            let name = String::from_utf16_lossy(&path).to_ascii_lowercase();
+            if !ids.iter().any(|id| name.contains(id)) {
                 continue;
             }
             // Capabilities need no access rights: open with none first.
@@ -213,7 +223,7 @@ fn long_collections() -> Vec<Vec<u16>> {
                 let _ = HidD_FreePreparsedData(pre);
             }
             let _ = CloseHandle(h);
-            if ok && caps.UsagePage >= 0xFF00 && caps.OutputReportByteLength == 20 {
+            if ok && wanted(&caps) {
                 out.push(path);
             }
         }

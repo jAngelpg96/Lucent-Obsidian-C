@@ -67,7 +67,10 @@ impl Devices {
         ui.quad(Quad::new(c.0 - inner, c.1 - inner, 2.0 * inner, 2.0 * inner, t.card).radius(inner).border(1.0, t.border));
         // Track.
         ui.quad(Quad::new(c.0 - r - w / 2.0, c.1 - r - w / 2.0, 2.0 * r + w, 2.0 * r + w, [0.0; 4]).radius(r + w / 2.0).border(w, t.track));
-        let pct = dev.and_then(|v| num(v, "battery")).unwrap_or(0.0).clamp(0.0, 100.0);
+        let level = dev.and_then(|v| num(v, "battery"));
+        let charging_only = level.is_none() && dev.is_some_and(|v| flag(v, "charging"));
+        // Charging at an unknown level: the whole ring, and a bolt for the figure.
+        let pct = level.unwrap_or(if charging_only { 100.0 } else { 0.0 }).clamp(0.0, 100.0);
         let color = ring_color(pct, dev.is_some_and(|v| flag(v, "charging")));
         if pct > 0.0 {
             let end = 360.0 * pct as f32 / 100.0;
@@ -81,6 +84,10 @@ impl Devices {
         let ink = if dev.is_some() { t.text } else { t.faint };
         let key = glyph_key(dev.map_or("mouse", |v| text(v, "kind")));
         ui.loaded_mask(key, [c.0 - g / 2.0, gy - g / 2.0, g, g], ink);
+        if charging_only {
+            ui.glyph(glyph::BOLT, (inner * 0.42).max(7.0), c.0, c.1 + inner * 0.55, t.text);
+            return;
+        }
         let label = dev.map_or_else(|| "–".to_string(), percent);
         let fs = (inner * 0.42).max(7.0);
         ui.label_ltr(&label, fs, 700, c.0 - inner, 2.0 * inner, c.1 + inner * 0.55, Align::Center, if dev.is_some() { t.text } else { t.faint });
@@ -92,7 +99,7 @@ impl DockWidget for Devices {
         if ui.card(r, true) {
             ui.toggle_flyout = true;
         }
-        let list: Vec<&Value> = ui.cx.data.get("batteries").as_array().into_iter().flatten().filter(|d| num(d, "battery").is_some()).collect();
+        let list: Vec<&Value> = ui.cx.data.get("batteries").as_array().into_iter().flatten().filter(|d| num(d, "battery").is_some() || flag(d, "charging")).collect();
         let slots = match span {
             Span::Three => 3,
             Span::Two => 2,
@@ -161,6 +168,10 @@ impl DockWidget for Devices {
                     let c = ring_color(pct, flag(d, "charging"));
                     ui.label_ltr(&percent(d), 12.5, 600, ui.at(b, r[2] - cw, cw), cw, y + 13.0, if cx.rtl { Align::Start } else { Align::End }, text_c);
                     ui.progress([ui.at(b, x, w), y + 27.0, w, 4.0], pct as f32 / 100.0, c);
+                }
+                None if flag(d, "charging") => {
+                    ui.glyph(glyph::BOLT, 12.0, ui.at(b, r[2] - 14.0, 14.0) + 7.0, y + 13.0, text_c);
+                    ui.progress([ui.at(b, x, w), y + 27.0, w, 4.0], 1.0, GREEN);
                 }
                 None => {
                     ui.label(cx.t("devices.noLevel"), 11.0, 400, ui.at(b, x, w), w, y + 29.0, Align::Start, muted_c);

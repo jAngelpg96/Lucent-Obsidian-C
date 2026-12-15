@@ -88,7 +88,7 @@ pub const CATALOG: &[Def] = &[
     Def { id: "gpu", name: "GPU", desc: "Graphics load and video memory", category: "System", sizes: &["1x1", "2x1", "3x1"], keywords: "graphics vram video carte graphique" },
     Def { id: "cpu-temp", name: "CPU Temp", desc: "Needs LibreHardwareMonitor open on most PCs", category: "System", sizes: &["1x1", "2x1", "3x1"], keywords: "temperature thermal" },
     Def { id: "network", name: "Network", desc: "Upload and download throughput", category: "System", sizes: &["1x1", "2x1", "3x1"], keywords: "bandwidth speed internet" },
-    Def { id: "device-battery", name: "Device batteries", desc: "Mouse, keyboard, headset and controller charge", category: "System", sizes: &["1x1", "2x1", "3x1"], keywords: "battery mouse keyboard headset controller bluetooth logitech souris clavier casque manette" },
+    Def { id: "device-battery", name: "Device batteries", desc: "Mouse, keyboard, headset and controller charge", category: "System", sizes: &["1x1", "2x1", "3x1"], keywords: "battery mouse keyboard headset controller bluetooth logitech hyperx souris clavier casque manette" },
     Def { id: "battery", name: "Battery", desc: "Charge level and charging state", category: "System", sizes: &["1x1", "2x1"], keywords: "power charge" },
     Def { id: "storage", name: "Free Storage", desc: "Free space on the system drive", category: "System", sizes: &["1x1", "2x1"], keywords: "disk space drive" },
     Def { id: "hidden-tray", name: "Hidden Icons", desc: "The ^ chevron: background tray apps (Riot, Discord, AMD…) in a popup", category: "System", sizes: &["auto"], keywords: "tray notification area systray background icônes cachées zone de notification riot discord" },

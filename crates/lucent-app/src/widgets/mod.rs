@@ -275,7 +275,7 @@ pub enum Need {
     KeyboardLayouts,
     Wifi,
     Bluetooth,
-    /// Peripheral batteries (Bluetooth + Logitech HID++).
+    /// Peripheral batteries (Bluetooth + Logitech HID++ + HyperX Cloud Flight).
     Batteries,
     /// Sunrise / sunset from the weather location.
     Sun,

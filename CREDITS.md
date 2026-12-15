@@ -17,6 +17,11 @@ Ideas taken, re-implemented from scratch:
 
 No Orchard Core source code, assets or text are included in Lucent.
 
+## HyperX Cloud Flight battery
+
+The voltage steps of `crates/lucent-core/src/win32/hyperx.rs` follow
+[hyperx-cloud-flight](https://github.com/kondinskis/hyperx-cloud-flight) by Stefan Kondinski (MIT).
+
 ## Libraries
 
 Dependencies keep their own licenses, listed in `Cargo.toml` and the crates' manifests (winit, wgpu, the `windows`
