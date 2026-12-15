@@ -944,7 +944,7 @@ fn wait_for_exit(alive: &mut HashSet<u32>, time: Duration) {
 }
 
 /// The full name of the package a process belongs to (Store and MSIX apps).
-fn package_of(pid: u32) -> Option<String> {
+pub(crate) fn package_of(pid: u32) -> Option<String> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Storage::Packaging::Appx::GetPackageFullName;
     unsafe {
@@ -958,7 +958,7 @@ fn package_of(pid: u32) -> Option<String> {
 }
 
 /// What Windows itself does to end a Store app: every process of the package.
-fn terminate_package(full_name: &str) -> Result<(), String> {
+pub(crate) fn terminate_package(full_name: &str) -> Result<(), String> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{IPackageDebugSettings, PackageDebugSettings};
     let name = wide(full_name);

@@ -851,7 +851,9 @@ mod store_tests {
         let path = running().unwrap();
         println!("{path} -> {:?}", store_target(&path));
         assert!(store_target(&path).is_some_and(|t| t.eq_ignore_ascii_case("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")));
-        let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/IM", "WindowsTerminal.exe"]).output();
+        // Its own processes only, not the tree under it (on a CI machine that can be the runner itself).
+        let name = crate::win32::tray_icons::processes().into_iter().find(|(_, p)| *p == path).and_then(|(pid, _)| crate::win32::tray_icons::package_of(pid)).unwrap();
+        assert_eq!(crate::win32::tray_icons::terminate_package(&name), Ok(()));
         assert!(wait(false), "closed");
         assert_eq!(launch(&path), Ok(()));
         assert!(wait(true), "it opens again");
