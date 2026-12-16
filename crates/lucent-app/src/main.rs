@@ -202,6 +202,12 @@ struct Options {
 const RESTART_FLAG: &str = "--restart";
 /// How long « Visible dans les captures » stays on.
 const CAPTURE_VISIBLE_FOR: Duration = Duration::from_secs(5 * 60);
+/// A bar refused this many frames in a row (retried every tick): written to exit.log.
+const FAILED_FRAMES_LOGGED: u32 = 4;
+/// ... and this many (about 5 s): the bars are made again, as after sleep.
+const FAILED_FRAMES_REBUILD: u32 = 10;
+/// At most one such rebuild per this long, should the new bars fail too.
+const FAILED_REBUILD_EVERY: Duration = Duration::from_secs(60);
 
 fn parse_args() -> Result<Options, String> {
     // Lucent replaces the taskbar: it hides it unless told not to (live checks, benchmarks).
@@ -621,6 +627,8 @@ struct Bar {
     dirty: bool,
     /// Hash of the last presented scene.
     last_scene: u64,
+    /// Frames in a row the window's surface refused (lost, outdated, occluded): retried on each tick.
+    failed_frames: u32,
     /// Theme whose stone is in the Start picture's texture (None: the user's picture, or none).
     stone: Option<String>,
 }
@@ -715,6 +723,8 @@ impl Bar {
         if !self.shown {
             self.shown = true;
             overlay::show_no_activate(self.hwnd);
+            // What the window held while hidden may be gone (a monitor that went to sleep and came back): painted again.
+            self.dirty = true;
         }
         if self.main() && self.live() {
             graphics::set_paused(false);
@@ -907,8 +917,18 @@ impl Bar {
             self.last_scene = scene;
             self.window.pre_present_notify();
             let started = Instant::now();
-            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) && cfg!(debug_assertions) {
-                eprintln!("lucent-obsidian: {} frame not presented", self.label);
+            if self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
+                if self.failed_frames >= FAILED_FRAMES_LOGGED {
+                    lucent_core::win32::exit_log(&format!("lucent-obsidian: {} draws again after {} failed frames", self.label, self.failed_frames));
+                }
+                self.failed_frames = 0;
+            } else {
+                // Not presented: the bar would stay blank until something on it changed. Tried again on the next tick.
+                self.dirty = true;
+                self.failed_frames += 1;
+                if self.failed_frames == FAILED_FRAMES_LOGGED {
+                    lucent_core::win32::exit_log(&format!("lucent-obsidian: {} cannot draw ({} frames in a row)", self.label, self.failed_frames));
+                }
             }
             // LUCENT_PERF=1: a dock frame that took long enough to compete with a genie on the same device.
             let took = started.elapsed().as_secs_f32() * 1e3;
@@ -1080,6 +1100,8 @@ struct App {
     screen_settings: std::collections::BTreeMap<String, Settings>,
     /// The PC woke from sleep: the bars are made again then, once the screens are back.
     rebuild_at: Option<Instant>,
+    /// The last time bars that could not draw were made again (`FAILED_REBUILD_EVERY`).
+    failed_rebuild_at: Option<Instant>,
     /// A copy that takes over was started (GPU device lost).
     restarting: bool,
     /// « Visible dans les captures » turns itself off then (`CAPTURE_VISIBLE_FOR` after it was turned on or Lucent started).
@@ -1604,6 +1626,7 @@ impl App {
             accepts_files: false,
             dirty: true,
             last_scene: 0,
+            failed_frames: 0,
             stone: None,
         };
         bar.dock.set_layout(self.layout_of(&bar.monitor));
@@ -2097,6 +2120,10 @@ impl App {
                 if screens {
                     self.rebuild_at = Some(Instant::now() + Duration::from_millis(1500));
                 }
+                // A screen that went to sleep and came back may have dropped what the bars showed: painted again.
+                for bar in &mut self.bars {
+                    bar.force();
+                }
             }
             watch::Event::Tick => {
                 // A lost GPU device draws nothing again: a new copy of Lucent takes over (it closes this one, taskbar first).
@@ -2112,6 +2139,18 @@ impl App {
                     let mut s = self.settings.clone();
                     s.capture_visible = false;
                     self.apply_settings(event_loop, s, true);
+                }
+                // A bar whose window refused its last frame is tried again; one that keeps refusing (a monitor that went to
+                // sleep and came back left it blank, while Windows reported no change) is made again, as after sleep.
+                let mut stuck = false;
+                for bar in self.bars.iter_mut().filter(|b| b.failed_frames > 0) {
+                    stuck |= bar.failed_frames >= FAILED_FRAMES_REBUILD;
+                    bar.force();
+                }
+                if stuck && self.rebuild_at.is_none() && self.failed_rebuild_at.is_none_or(|t| t.elapsed() >= FAILED_REBUILD_EVERY) {
+                    lucent_core::win32::exit_log("lucent-obsidian: a bar cannot draw, the bars are made again");
+                    self.failed_rebuild_at = Some(Instant::now());
+                    self.rebuild_at = Some(Instant::now());
                 }
                 // After sleep the windows and their surfaces may be gone while Lucent still runs: the bars are made again.
                 if self.rebuild_at.is_some_and(|t| Instant::now() >= t) {
@@ -4409,6 +4448,7 @@ fn main() {
         settings,
         screen_settings: host.db().kv_get("screen_settings").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
         rebuild_at: None,
+        failed_rebuild_at: None,
         restarting: false,
         capture_off_at: None,
         settings_target: 0,

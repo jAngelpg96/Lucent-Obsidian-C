@@ -452,7 +452,9 @@ mod tests {
 
     /// Real displays on this machine. Writes each display's *current* value back (no visible
     /// change), proving the read/write path without altering the user's brightness.
+    /// Run by hand only (`--ignored`): a DDC/CI write blanked an external monitor for a while (2026-12-16).
     #[test]
+    #[ignore = "writes to real monitors over DDC/CI"]
     fn real_displays_round_trip_their_current_brightness() {
         let displays = list();
         for d in &displays {
