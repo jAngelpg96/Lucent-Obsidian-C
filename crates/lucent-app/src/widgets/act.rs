@@ -100,6 +100,8 @@ pub enum Act {
     Spotify(MediaCommand),
     SpotifySeek(i64),
     OpenSpotify,
+    /// Spotify's playlists, shuffle and « add » (its Web API).
+    SpotifyWeb(SpotifyOp),
     /// The launcher: an app of the index added (path, name), Windows' Open dialog for a program or shortcut (owner,
     /// title), an added app taken out.
     GameAdd(String, String),
@@ -471,6 +473,75 @@ fn report(what: &str, r: Result<(), String>) {
     }
 }
 
+/// What the Spotify widget asks of `providers::spotify`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpotifyOp {
+    /// Read again (true: a song just changed, which Spotify's servers learn a moment later).
+    Read(bool),
+    /// A song (its uri) to a playlist (its id), or to the liked songs.
+    Add(String, Option<String>),
+    Play(String),
+    Shuffle(bool),
+    Reshuffle,
+    SignOut,
+}
+
+fn spotify_web(host: &HostRef, rt: &tokio::runtime::Handle, op: SpotifyOp) {
+    use lucent_core::providers::spotify;
+    let host = host.clone();
+    rt.spawn(async move {
+        let (r, wait) = match &op {
+            SpotifyOp::Read(late) => (Ok(()), if *late { 1200 } else { 0 }),
+            SpotifyOp::Add(song, to) => (spotify::add(&host, song, to.as_deref()).await, 0),
+            SpotifyOp::Play(uri) => (spotify::play(&host, uri).await, 1200),
+            SpotifyOp::Shuffle(on) => (spotify::shuffle(&host, *on).await, 500),
+            SpotifyOp::Reshuffle => (spotify::reshuffle(&host).await, 500),
+            SpotifyOp::SignOut => (spotify::sign_out(&host).map_err(spotify::Fail::Network), 0),
+        };
+        if let Err(e) = r {
+            spotify_toast(&host, &spotify_failure(lucent_core::i18n::Lang::parse(&host.settings().language), &e), "warning");
+        }
+        spotify::refresh(&host, std::time::Duration::from_millis(wait)).await;
+    });
+}
+
+fn spotify_failure(lang: lucent_core::i18n::Lang, e: &lucent_core::providers::spotify::Fail) -> String {
+    use lucent_core::providers::spotify::Fail;
+    let t = |k| lucent_core::i18n::ui(lang, k).to_string();
+    match e {
+        Fail::SignedOut => t("spotify.signedOut"),
+        Fail::NoDevice => t("spotify.noDevice"),
+        e => format!("{} ({})", t("spotify.failed"), e.text()),
+    }
+}
+
+fn spotify_toast(host: &HostRef, text: &str, kind: &str) {
+    host.emit("toast", serde_json::json!({ "id": "spotify", "kind": kind, "title": "Spotify", "subtitle": text }));
+}
+
+/// The browser's sign-in, start to end. Blocking.
+fn spotify_sign_in(host: &HostRef, rt: &tokio::runtime::Handle) {
+    use lucent_core::i18n::{Lang, ui};
+    use lucent_core::providers::spotify;
+    let lang = Lang::parse(&host.settings().language);
+    if host.settings().providers.spotify_client_id.trim().is_empty() {
+        return spotify_toast(host, ui(lang, "spotify.noClient"), "warning");
+    }
+    let grant = match spotify::ask(host, ui(lang, "spotify.browserDone")) {
+        Ok(Some(g)) => g,
+        Ok(None) => return,
+        Err(e) => return spotify_toast(host, &format!("{} ({e})", ui(lang, "spotify.failed")), "warning"),
+    };
+    let host = host.clone();
+    rt.spawn(async move {
+        match spotify::finish(&host, grant).await {
+            Ok(()) => spotify_toast(&host, ui(lang, "spotify.connected"), "success"),
+            Err(e) => spotify_toast(&host, &spotify_failure(lang, &e), "warning"),
+        }
+        spotify::refresh(&host, std::time::Duration::ZERO).await;
+    });
+}
+
 /// Change one setting: re-read first (only this key changes, whatever the Tauri app saved meanwhile), save, and
 /// hand the result to the docks (`settings`).
 fn edit_settings(host: &HostRef, f: impl FnOnce(&mut lucent_core::storage::settings::Settings)) {
@@ -594,6 +665,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::Seek(ms) => report("seek", media_smtc::seek(Scope::Any, ms)),
         Act::Spotify(c) => report("spotify", media_smtc::send(Scope::Spotify, c)),
         Act::SpotifySeek(ms) => report("seek", media_smtc::seek(Scope::Spotify, ms)),
+        Act::SpotifyWeb(op) => spotify_web(host, rt, op),
         // Its own link: starts it, or brings its window forward (installer and Store versions alike).
         Act::OpenSpotify => slow("spotify", || report("spotify", apps_enum::shell_open("spotify:", None))),
         Act::Brightness(id, p) => {
@@ -764,6 +836,10 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::OpenLiner => slow("liner", || report("liner", lucent_core::win32::liner::focus_or_launch().map(drop))),
         Act::Poke(n) => poller.now(n),
         Act::Refresh(id) => refresh(host, rt, &id),
+        Act::SignIn("spotify") => {
+            let (host, rt) = (host.clone(), rt.clone());
+            slow("spotify-sign-in", move || spotify_sign_in(&host, &rt));
+        }
         Act::SignIn(id) => match lucent_core::providers::accounts::start_login(host, id) {
             Ok(watch) => drop(rt.spawn(watch)),
             Err(e) => report("sign in", Err(e)),

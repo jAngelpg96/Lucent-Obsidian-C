@@ -289,6 +289,8 @@ enum Cmd {
     Forget(&'static str),
     /// Open the provider's official CLI sign-in (`accounts::start_login`).
     SignIn(&'static str),
+    Copy(&'static str),
+    SpotifyOut,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -682,6 +684,9 @@ fn set_clock_label<const N: usize>(s: &mut Settings, v: &str) {
 fn set_clock_zone<const N: usize>(s: &mut Settings, v: &str) {
     clock_mut::<N>(s).time_zone = v.trim().into();
 }
+
+/// Where the user makes the Spotify app they sign in to.
+const SPOTIFY_APPS_URL: &str = "https://developer.spotify.com/dashboard";
 
 type Account = (&'static str, &'static [(&'static str, &'static str)], Option<&'static str>);
 
@@ -1243,6 +1248,11 @@ fn build() -> Table {
             b.row(K(label), None, Ctl::Secret(secret));
         }
     }
+    b.sec(Raw("Spotify"), Some("spotify.note"));
+    b.row(K("spotify.create"), None, Ctl::Actions(&[(K("report.open"), Cmd::Url(SPOTIFY_APPS_URL))]));
+    b.row(K("spotify.redirect"), None, Ctl::Info(|_| lucent_core::providers::spotify::REDIRECT.into(), Some((K("spotify.copy"), Cmd::Copy(lucent_core::providers::spotify::REDIRECT)))));
+    b.row(K("spotify.clientId"), None, text!("0123456789abcdef…", providers.spotify_client_id));
+    b.row(Label::None, None, Ctl::Actions(&[(K("spotify.signIn"), Cmd::SignIn("spotify")), (K("spotify.signOut"), Cmd::SpotifyOut)]));
     b.sec(K("settings.otherAccounts"), None);
     for (name, fields, note) in OTHER_ACCOUNTS {
         b.sec(Raw(name), note);
@@ -2501,6 +2511,8 @@ impl State {
             }
             Cmd::Forget(name) => p.acts.push(Act::Secret(name, String::new())),
             Cmd::SignIn(id) => p.acts.push(Act::SignIn(id)),
+            Cmd::Copy(text) => p.acts.push(Act::CopyText(text.into())),
+            Cmd::SpotifyOut => p.acts.push(Act::SpotifyWeb(crate::widgets::act::SpotifyOp::SignOut)),
         }
     }
 
@@ -2916,7 +2928,7 @@ mod tests {
             }
         }
         // Raw text is the same in every language: names only (French settings showed up in all of them).
-        let names: Vec<&str> = AI_ACCOUNTS.iter().map(|a| a.0).chain(OTHER_ACCOUNTS.iter().map(|a| a.0)).chain([LAUNCHER, "Lucent Obsidian", "Wi-Fi", "Bluetooth"]).collect();
+        let names: Vec<&str> = AI_ACCOUNTS.iter().map(|a| a.0).chain(OTHER_ACCOUNTS.iter().map(|a| a.0)).chain([LAUNCHER, "Spotify", "Lucent Obsidian", "Wi-Fi", "Bluetooth"]).collect();
         for l in tb.secs.iter().map(|s| s.title).chain(tb.rows.iter().map(|r| r.label)) {
             if let Label::Raw(text) = l {
                 assert!(names.contains(&text), "« {text} » is not translated");

@@ -26,6 +26,10 @@ pub const DELAY: f32 = 0.3;
 /// Live thumbnails sit this far inside their box, clear of its rounded corners (ceil((14 - 6) * 0.3)).
 pub const LIVE_INSET: f32 = 3.0;
 
+/// The player's buttons under the windows; its thumbnails give them the room, the card keeps its height.
+pub const CONTROLS_H: f32 = 34.0;
+pub const CONTROL: f32 = 30.0;
+
 pub const ITEM_W: f32 = THUMB_W + 2.0 * ITEM_PAD;
 pub const ITEM_H: f32 = ITEM_PAD + TITLE_H + GAP + THUMB_H + ITEM_PAD;
 pub const CARD_H: f32 = ITEM_H + 2.0 * CARD_PAD;
@@ -53,6 +57,8 @@ pub struct Preview {
     /// heading for the card (a diagonal path over the capsule or a neighbour icon keeps it open).
     pub aim: Option<(f32, f32)>,
     pub items: Vec<Item>,
+    /// Previous, play / pause, next (left to right in every language) of an app that plays something.
+    pub controls: Option<[[f32; 4]; 3]>,
     pub hover: Option<usize>,
 }
 
@@ -69,7 +75,7 @@ impl Preview {
     /// The card for `app` over its icon slot `anchor` (`[x, y, w, h]`), the capsule's top at `pill_top` (or under it,
     /// from `below`, the capsule's bottom on a top dock). `title_of` shortens a title to the row's text width. Windows
     /// read in list order, right to left when `rtl`.
-    pub fn new(app: &AppEntry, anchor: [f32; 4], pill_top: f32, below: Option<f32>, window_w: f32, rtl: bool, mut title_of: impl FnMut(&str, f32) -> String) -> Option<Preview> {
+    pub fn new(app: &AppEntry, anchor: [f32; 4], pill_top: f32, below: Option<f32>, window_w: f32, rtl: bool, player: bool, mut title_of: impl FnMut(&str, f32) -> String) -> Option<Preview> {
         let n = app.windows.len().min(max_items(window_w));
         if n == 0 {
             return None;
@@ -77,6 +83,7 @@ impl Preview {
         let w = 2.0 * CARD_PAD + n as f32 * ITEM_W + (n - 1) as f32 * GAP;
         let x = (anchor[0] + anchor[2] / 2.0 - w / 2.0).clamp(MARGIN, (window_w - w - MARGIN).max(MARGIN));
         let y = below.map_or(pill_top - LIFT - CARD_H, |b| b + LIFT);
+        let low = if player { CONTROLS_H } else { 0.0 };
         let text_w = THUMB_W - TITLE_ICON - GAP - CLOSE - GAP;
         let items = app.windows[..n]
             .iter()
@@ -90,8 +97,8 @@ impl Preview {
                     hwnd: win.hwnd,
                     title: title_of(&win.title, text_w),
                     minimized: win.is_minimized,
-                    rect: [ix, iy, ITEM_W, ITEM_H],
-                    thumb: [ix + ITEM_PAD, iy + ITEM_PAD + TITLE_H + GAP, THUMB_W, THUMB_H],
+                    rect: [ix, iy, ITEM_W, ITEM_H - low],
+                    thumb: [ix + ITEM_PAD, iy + ITEM_PAD + TITLE_H + GAP, THUMB_W, THUMB_H - low],
                     close: [cx, iy + ITEM_PAD + (TITLE_H - CLOSE) / 2.0, CLOSE, CLOSE],
                 }
             })
@@ -106,6 +113,7 @@ impl Preview {
                 None => [anchor[0], bottom - 1.0, anchor[2], (anchor[1] - bottom + 2.0).max(1.0)],
             },
             items,
+            controls: player.then(|| [-1.0, 0.0, 1.0].map(|k: f32| [x + w / 2.0 + k * (CONTROL + 10.0) - CONTROL / 2.0, bottom - CARD_PAD - CONTROL, CONTROL, CONTROL])),
             hover: None,
             aim: None,
         })
@@ -160,6 +168,10 @@ impl Preview {
         Some((i, inside(self.items[i].close, p)))
     }
 
+    pub fn control_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.controls?.iter().position(|r| inside(*r, p))
+    }
+
     /// Live DWM thumbnail boxes (shown windows only).
     pub fn live(&self) -> Vec<(i64, [f32; 4])> {
         self.items
@@ -210,7 +222,7 @@ mod tests {
     #[test]
     fn the_card_sits_over_its_icon_inside_the_window() {
         let anchor = [900.0, 200.0, 60.0, 40.0];
-        let p = Preview::new(&app(2), anchor, 199.0, None, 1920.0, false, |t, _| t.to_string()).unwrap();
+        let p = Preview::new(&app(2), anchor, 199.0, None, 1920.0, false, false, |t, _| t.to_string()).unwrap();
         assert_eq!(p.rect[2], 2.0 * CARD_PAD + 2.0 * ITEM_W + GAP);
         assert!((p.rect[0] + p.rect[2] / 2.0 - 930.0).abs() < 0.01, "centred on the icon");
         assert_eq!(p.rect[1] + p.rect[3], 199.0 - LIFT);
@@ -227,17 +239,17 @@ mod tests {
         assert!(!p.contains((1200.0, 230.0)));
         // Near the left edge it is clamped into the window (the work area), in both directions.
         for rtl in [false, true] {
-            let p = Preview::new(&app(3), [0.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, rtl, |t, _| t.to_string()).unwrap();
+            let p = Preview::new(&app(3), [0.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, rtl, false, |t, _| t.to_string()).unwrap();
             assert_eq!(p.rect[0], MARGIN);
-            let p = Preview::new(&app(3), [1900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, rtl, |t, _| t.to_string()).unwrap();
+            let p = Preview::new(&app(3), [1900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, rtl, false, |t, _| t.to_string()).unwrap();
             assert_eq!(p.rect[0] + p.rect[2], 1920.0 - MARGIN);
         }
     }
 
     #[test]
     fn items_read_in_order_and_mirror_in_rtl() {
-        let ltr = Preview::new(&app(3), [900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, false, |t, _| t.to_string()).unwrap();
-        let rtl = Preview::new(&app(3), [900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, true, |t, _| t.to_string()).unwrap();
+        let ltr = Preview::new(&app(3), [900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, false, false, |t, _| t.to_string()).unwrap();
+        let rtl = Preview::new(&app(3), [900.0, 200.0, 60.0, 40.0], 199.0, None, 1920.0, true, false, |t, _| t.to_string()).unwrap();
         assert!(ltr.items[0].rect[0] < ltr.items[2].rect[0] && rtl.items[0].rect[0] > rtl.items[2].rect[0]);
         // Close button at the reading end of the title row.
         assert!(ltr.items[0].close[0] > ltr.items[0].rect[0] + ITEM_W / 2.0 && rtl.items[0].close[0] < rtl.items[0].rect[0] + ITEM_W / 2.0);
@@ -248,7 +260,22 @@ mod tests {
         // Minimized windows get no live thumbnail.
         assert_eq!(ltr.live().iter().map(|l| l.0).collect::<Vec<_>>(), [100, 102]);
         // A narrow screen keeps what fits.
-        assert_eq!(Preview::new(&app(20), [100.0, 200.0, 60.0, 40.0], 199.0, None, 800.0, false, |t, _| t.to_string()).unwrap().items.len(), max_items(800.0));
+        assert_eq!(Preview::new(&app(20), [100.0, 200.0, 60.0, 40.0], 199.0, None, 800.0, false, false, |t, _| t.to_string()).unwrap().items.len(), max_items(800.0));
+    }
+
+    #[test]
+    fn a_player_gets_its_buttons_without_a_taller_card() {
+        let at = [900.0, 200.0, 60.0, 40.0];
+        let plain = Preview::new(&app(1), at, 199.0, None, 1920.0, false, false, |t, _| t.to_string()).unwrap();
+        let player = Preview::new(&app(1), at, 199.0, None, 1920.0, false, true, |t, _| t.to_string()).unwrap();
+        assert!(plain.controls.is_none() && plain.rect == player.rect);
+        let c = player.controls.unwrap();
+        let [x, y, w, h] = player.rect;
+        assert!(c[0][0] > x && c[2][0] + CONTROL < x + w && c[0][1] + CONTROL <= y + h - CARD_PAD + 0.01);
+        let it = &player.items[0];
+        assert!(it.rect[1] + it.rect[3] <= c[1][1] && it.thumb[1] + it.thumb[3] <= it.rect[1] + it.rect[3]);
+        let p = (c[2][0] + 5.0, c[2][1] + 5.0);
+        assert_eq!((player.control_at(p), player.item_at(p)), (Some(2), None));
     }
 
     #[test]

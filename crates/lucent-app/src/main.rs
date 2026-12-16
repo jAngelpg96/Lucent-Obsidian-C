@@ -1302,10 +1302,9 @@ impl App {
         // The LiveIsland follows the media session whatever the dock shows; pinned widgets read what they read on the bar.
         // The wheel over app icons sets their volume: the mixer is always read.
         needs.push(Need::Mixer);
-        // The music bulge and the cover ambiance follow the player even with no music widget on the bar.
-        if self.island_item.is_some() || self.settings.sound_wave || self.settings.music_ambiance {
-            needs.push(Need::Media);
-        }
+        // The music bulge, the cover ambiance and the window previews' buttons follow the player even with no music
+        // widget on the bar.
+        needs.push(Need::Media);
         needs.extend(self.pinned.iter().flat_map(|p| p.needs()));
         if let Some(p) = &self.picker {
             needs.extend(p.needs());

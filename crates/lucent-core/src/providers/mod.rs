@@ -7,4 +7,5 @@ pub mod lyrics;
 pub mod prayer_times;
 pub mod rates;
 pub mod spotifast;
+pub mod spotify;
 pub mod sun;

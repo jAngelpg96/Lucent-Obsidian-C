@@ -1,0 +1,575 @@
+//! Spotify's Web API, for what Windows' media controls cannot do: the user's playlists, the shuffle, and adding the
+//! playing song to the playlist it plays from. The user signs in to an app of their own (Settings › Accounts): its
+//! client id is a setting, PKCE needs no client secret, the refresh token is kept by DPAPI (`storage::secrets`) and the
+//! access token only in memory. Nothing is asked while no Spotify widget shows.
+//!
+//! State: the `spotify:web` topic, `{ signedIn, shuffle, smart, context, track, target, saved, playlists, error }`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use parking_lot::Mutex;
+use reqwest::{Method, Url};
+use serde_json::{Value, json};
+
+use super::api_poller::CLIENT;
+use crate::host::HostRef;
+use crate::storage::secrets;
+
+const API: &str = "https://api.spotify.com/v1";
+const AUTHORIZE: &str = "https://accounts.spotify.com/authorize";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+/// What the user registers in their Spotify app.
+pub const REDIRECT: &str = "http://127.0.0.1:43917/callback";
+const PORT: u16 = 43917;
+pub const REFRESH_TOKEN: &str = "spotify_refresh_token";
+const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-read-playback-state user-modify-playback-state";
+/// How long the browser has to come back.
+const SIGN_IN: Duration = Duration::from_secs(5 * 60);
+/// Playlists are read again after this long.
+const LISTS_FOR: Duration = Duration::from_secs(5 * 60);
+/// Largest playlist read to tell whether a song is in it: 100 songs a page.
+const MAX_PAGES: usize = 60;
+
+/// Why a call failed, as the widget words it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fail {
+    /// Not signed in, or the sign-in was revoked.
+    SignedOut,
+    /// Spotify plays nowhere.
+    NoDevice,
+    /// Asked too much: for so many seconds.
+    Busy(u64),
+    Http(u16, String),
+    Network(String),
+}
+
+impl Fail {
+    pub fn text(&self) -> String {
+        match self {
+            Fail::SignedOut => "signed out".into(),
+            Fail::NoDevice => "no device".into(),
+            Fail::Busy(s) => format!("busy for {s} s"),
+            Fail::Http(code, m) => format!("{code} {m}"),
+            Fail::Network(e) => e.clone(),
+        }
+    }
+}
+
+type R<T> = Result<T, Fail>;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Playlist {
+    id: String,
+    uri: String,
+    name: String,
+    /// Songs can be added: the user's own, or a collaborative one.
+    editable: bool,
+    snapshot: String,
+}
+
+/// A playlist's songs at a snapshot.
+type Songs = (String, HashSet<String>);
+
+struct State {
+    access: Option<(String, Instant)>,
+    lists: Option<(Vec<Playlist>, Instant)>,
+    songs: BTreeMap<String, Songs>,
+    quiet_until: Option<Instant>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { access: None, lists: None, songs: BTreeMap::new(), quiet_until: None });
+static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+static READS: AtomicU64 = AtomicU64::new(0);
+
+fn forget() {
+    let mut s = STATE.lock();
+    (s.access, s.lists) = (None, None);
+    s.songs.clear();
+}
+
+fn client_id(host: &HostRef) -> String {
+    host.settings().providers.spotify_client_id.trim().to_string()
+}
+
+pub fn signed_in(host: &HostRef) -> bool {
+    !client_id(host).is_empty() && secrets::get(host.db(), REFRESH_TOKEN).is_some()
+}
+
+// ---------- sign-in ----------
+
+/// URL-safe random text (RFC 7636: 43 to 128 characters).
+fn random() -> Result<String, String> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    let mut bytes = [0u8; 48];
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().map_err(|e| e.to_string())?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn challenge(verifier: &str) -> Result<String, String> {
+    Ok(URL_SAFE_NO_PAD.encode(crate::updater::sha256(verifier.as_bytes())?))
+}
+
+fn authorize_url(client: &str, redirect: &str, state: &str, challenge: &str) -> Result<Url, String> {
+    Url::parse_with_params(
+        AUTHORIZE,
+        [("client_id", client), ("response_type", "code"), ("redirect_uri", redirect), ("scope", SCOPES), ("state", state), ("code_challenge_method", "S256"), ("code_challenge", challenge)],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The browser's answer, from a request line (« GET /callback?code=…&state=… HTTP/1.1 »). None: another page
+/// (the icon, another program), or an answer to another sign-in.
+fn answer(line: &str, state: &str) -> Option<Result<String, String>> {
+    let target = line.strip_prefix("GET ")?.split(' ').next()?;
+    let url = Url::parse("http://127.0.0.1").ok()?.join(target).ok()?;
+    if url.path() != "/callback" {
+        return None;
+    }
+    let get = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    if get("state").as_deref() != Some(state) {
+        return None;
+    }
+    Some(match get("code") {
+        Some(code) => Ok(code),
+        None => Err(get("error").unwrap_or_else(|| "no answer".into())),
+    })
+}
+
+/// What a finished sign-in needs to become a token.
+pub struct Grant {
+    client: String,
+    code: String,
+    verifier: String,
+    redirect: String,
+}
+
+/// Opens Spotify's sign-in page and waits for the browser to come back, with `done` as the page's text. Blocking: on a
+/// thread of its own. None: another sign-in replaced it.
+pub fn ask(host: &HostRef, done: &str) -> Result<Option<Grant>, String> {
+    let client = client_id(host);
+    if client.is_empty() {
+        return Err("no client ID".into());
+    }
+    let turn = SIGN_INS.fetch_add(1, Ordering::SeqCst) + 1;
+    // The earlier one lets the port go within its polling.
+    let mut listener = TcpListener::bind(("127.0.0.1", PORT));
+    for _ in 0..10 {
+        if listener.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        listener = TcpListener::bind(("127.0.0.1", PORT));
+    }
+    // Taken by another program: with PKCE Spotify takes any port of this address.
+    let listener = listener.or_else(|_| TcpListener::bind(("127.0.0.1", 0))).map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr().map_err(|e| e.to_string())?.port());
+    let (verifier, state) = (random()?, random()?);
+    let url = authorize_url(&client, &redirect, &state, &challenge(&verifier)?)?;
+    crate::win32::apps_enum::open_target(url.as_str())?;
+    let end = Instant::now() + SIGN_IN;
+    while Instant::now() < end {
+        if SIGN_INS.load(Ordering::SeqCst) != turn {
+            return Ok(None);
+        }
+        let Ok((mut c, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(80));
+            continue;
+        };
+        let _ = c.set_nonblocking(false);
+        let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = [0u8; 8192];
+        let n = c.read(&mut buf).unwrap_or(0);
+        let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let got = answer(head.lines().next().unwrap_or_default(), &state);
+        let (code, text) = match &got {
+            Some(Ok(_)) => ("200 OK", done),
+            Some(Err(_)) => ("200 OK", "Spotify"),
+            None => ("404 Not Found", ""),
+        };
+        let page = format!("<!doctype html><meta charset=utf-8><title>Lucent</title><body style='font:20px Segoe UI,sans-serif;display:grid;place-items:center;height:90vh'>{text}");
+        let _ = write!(c, "HTTP/1.1 {code}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+        match got {
+            Some(Ok(code)) => return Ok(Some(Grant { client, code, verifier, redirect })),
+            Some(Err(e)) => return Err(e),
+            None => {}
+        }
+    }
+    Err("the browser did not come back".into())
+}
+
+/// The browser's code becomes the tokens.
+pub async fn finish(host: &HostRef, g: Grant) -> R<()> {
+    let v = token_request(&[("grant_type", "authorization_code"), ("code", &g.code), ("redirect_uri", &g.redirect), ("client_id", &g.client), ("code_verifier", &g.verifier)]).await?;
+    forget();
+    keep(host, &v).map(drop)
+}
+
+pub fn sign_out(host: &HostRef) -> Result<(), String> {
+    forget();
+    secrets::set(host.db(), REFRESH_TOKEN, "")
+}
+
+async fn token_request(form: &[(&str, &str)]) -> R<Value> {
+    let r = CLIENT.post(TOKEN_URL).form(form).send().await.map_err(|e| Fail::Network(e.to_string()))?;
+    let status = r.status();
+    let v: Value = r.json().await.unwrap_or_default();
+    if status.is_success() {
+        return Ok(v);
+    }
+    let why = v.get("error").and_then(Value::as_str).unwrap_or_default();
+    // Revoked, or another app's: only a new sign-in helps.
+    Err(if matches!(why, "invalid_grant" | "invalid_client") { Fail::SignedOut } else { Fail::Http(status.as_u16(), why.to_string()) })
+}
+
+/// Stores a token answer; its access token.
+fn keep(host: &HostRef, v: &Value) -> R<String> {
+    let access = v.get("access_token").and_then(Value::as_str).ok_or(Fail::SignedOut)?.to_string();
+    // The refresh token may change at each use: the last one is the one that works.
+    if let Some(t) = v.get("refresh_token").and_then(Value::as_str) {
+        secrets::set(host.db(), REFRESH_TOKEN, t).map_err(Fail::Network)?;
+    }
+    let life = v.get("expires_in").and_then(Value::as_u64).unwrap_or(3600).saturating_sub(60);
+    STATE.lock().access = Some((access.clone(), Instant::now() + Duration::from_secs(life)));
+    Ok(access)
+}
+
+async fn access(host: &HostRef) -> R<String> {
+    /// One renewal at a time: the second would use a refresh token the first just replaced.
+    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = RENEWING.lock().await;
+    if let Some((t, until)) = &STATE.lock().access {
+        if Instant::now() < *until {
+            return Ok(t.clone());
+        }
+    }
+    let client = client_id(host);
+    let refresh = secrets::get(host.db(), REFRESH_TOKEN).filter(|_| !client.is_empty()).ok_or(Fail::SignedOut)?;
+    match token_request(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client)]).await {
+        Ok(v) => keep(host, &v),
+        Err(Fail::SignedOut) => {
+            let _ = sign_out(host);
+            Err(Fail::SignedOut)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// ---------- calls ----------
+
+/// One call; Null when Spotify answers nothing.
+async fn call(host: &HostRef, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> R<Value> {
+    if let Some(left) = STATE.lock().quiet_until.and_then(|t| t.checked_duration_since(Instant::now())) {
+        return Err(Fail::Busy(left.as_secs() + 1));
+    }
+    for again in [true, false] {
+        let mut req = CLIENT.request(method.clone(), format!("{API}{path}")).bearer_auth(access(host).await?).query(query);
+        req = match &body {
+            Some(b) => req.json(b),
+            // Spotify refuses a PUT without a length.
+            None if method != Method::GET => req.header("Content-Length", "0"),
+            None => req,
+        };
+        let r = req.send().await.map_err(|e| Fail::Network(e.to_string()))?;
+        let status = r.status().as_u16();
+        let wait = r.headers().get("Retry-After").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        let text = r.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            return Ok(serde_json::from_str(&text).unwrap_or_default());
+        }
+        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        let message = v.pointer("/error/message").and_then(Value::as_str).unwrap_or_default().to_string();
+        let reason = v.pointer("/error/reason").and_then(Value::as_str).unwrap_or_default();
+        match status {
+            401 if again => STATE.lock().access = None,
+            401 => return Err(Fail::SignedOut),
+            429 => {
+                let s = wait.unwrap_or(30);
+                STATE.lock().quiet_until = Some(Instant::now() + Duration::from_secs(s));
+                return Err(Fail::Busy(s));
+            }
+            404 if reason == "NO_ACTIVE_DEVICE" || path.starts_with("/me/player") => return Err(Fail::NoDevice),
+            _ => return Err(Fail::Http(status, message)),
+        }
+    }
+    Err(Fail::SignedOut)
+}
+
+async fn get(host: &HostRef, path: &str, query: &[(&str, &str)]) -> R<Value> {
+    call(host, Method::GET, path, query, None).await
+}
+
+fn str_at(v: &Value, p: &str) -> String {
+    v.pointer(p).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn parse_playlists(page: &Value, me: &str) -> Vec<Playlist> {
+    page.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("id").is_some_and(Value::is_string))
+        .map(|p| Playlist {
+            id: str_at(p, "/id"),
+            uri: str_at(p, "/uri"),
+            name: str_at(p, "/name"),
+            editable: str_at(p, "/owner/id") == me || p.get("collaborative").and_then(Value::as_bool) == Some(true),
+            snapshot: str_at(p, "/snapshot_id"),
+        })
+        .collect()
+}
+
+async fn playlists(host: &HostRef) -> R<Vec<Playlist>> {
+    if let Some((l, at)) = &STATE.lock().lists {
+        if at.elapsed() < LISTS_FOR {
+            return Ok(l.clone());
+        }
+    }
+    let me = str_at(&get(host, "/me", &[]).await?, "/id");
+    let mut all = Vec::new();
+    // 20 pages of 50: more than anyone scrolls through.
+    for page in 0..20 {
+        let v = get(host, "/me/playlists", &[("limit", "50"), ("offset", &(page * 50).to_string())]).await?;
+        all.extend(parse_playlists(&v, &me));
+        if v.get("next").is_none_or(Value::is_null) {
+            break;
+        }
+    }
+    STATE.lock().lists = Some((all.clone(), Instant::now()));
+    Ok(all)
+}
+
+/// A song's names: the same one may play under another release's id (`linked_from`).
+fn uris(song: &Value) -> impl Iterator<Item = String> {
+    [str_at(song, "/uri"), str_at(song, "/linked_from/uri")].into_iter().filter(|u| !u.is_empty())
+}
+
+/// Is `song` in `list`. None: too long to tell.
+async fn holds(host: &HostRef, list: &Playlist, song: &[String]) -> R<Option<bool>> {
+    if let Some((snap, songs)) = STATE.lock().songs.get(&list.id) {
+        if *snap == list.snapshot {
+            return Ok(Some(song.iter().any(|u| songs.contains(u))));
+        }
+    }
+    let mut songs = HashSet::new();
+    let path = format!("/playlists/{}/items", list.id);
+    for page in 0..=MAX_PAGES {
+        if page == MAX_PAGES {
+            return Ok(None);
+        }
+        let v = get(host, &path, &[("limit", "100"), ("offset", &(page * 100).to_string()), ("fields", "next,items(item(uri,linked_from(uri)))")]).await?;
+        for it in v.get("items").and_then(Value::as_array).into_iter().flatten() {
+            songs.extend(uris(it.get("item").unwrap_or(&Value::Null)));
+        }
+        if v.get("next").is_none_or(Value::is_null) {
+            break;
+        }
+    }
+    let found = song.iter().any(|u| songs.contains(u));
+    STATE.lock().songs.insert(list.id.clone(), (list.snapshot.clone(), songs));
+    Ok(Some(found))
+}
+
+async fn liked(host: &HostRef, song: &str) -> R<bool> {
+    let v = get(host, "/me/library/contains", &[("uris", song)]).await?;
+    Ok(v.get(0).and_then(Value::as_bool).unwrap_or(false))
+}
+
+/// Where « add » puts the playing song: the playlist it plays from when songs can be added to it, else the liked ones.
+fn target(context: &str, lists: &[Playlist]) -> Option<Playlist> {
+    lists.iter().find(|p| p.editable && p.uri == context).cloned()
+}
+
+async fn read(host: &HostRef) -> R<Value> {
+    let lists = playlists(host).await?;
+    let p = get(host, "/me/player", &[]).await?;
+    let context = str_at(&p, "/context/uri");
+    let song: Vec<String> = uris(p.get("item").unwrap_or(&Value::Null)).collect();
+    // Local files and podcasts cannot be added by their address.
+    let uri = song.first().filter(|u| u.starts_with("spotify:track:")).cloned();
+    let to = target(&context, &lists);
+    let saved = match (&uri, &to) {
+        (None, _) => None,
+        // Not being able to tell hides nothing: the button stays, and says so if adding fails.
+        (Some(_), Some(list)) => holds(host, list, &song).await.unwrap_or(None),
+        (Some(u), None) => liked(host, u).await.ok(),
+    };
+    Ok(json!({
+        "signedIn": true,
+        "shuffle": p.get("shuffle_state"),
+        "smart": p.get("smart_shuffle"),
+        "context": context,
+        "track": uri.map(|u| json!({ "uri": u, "name": str_at(&p, "/item/name") })),
+        "target": to.map(|t| json!({ "id": t.id, "name": t.name })),
+        "saved": saved,
+        "playlists": lists.iter().map(|p| json!({ "uri": p.uri, "name": p.name })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Reads and publishes the state after `delay` (Spotify's servers follow the app by about a second). Only the last of
+/// several close together reads.
+pub async fn refresh(host: &HostRef, delay: Duration) {
+    let turn = READS.fetch_add(1, Ordering::SeqCst) + 1;
+    if !signed_in(host) {
+        host.emit("spotify:web", json!({ "signedIn": false }));
+        return;
+    }
+    tokio::time::sleep(delay).await;
+    if READS.load(Ordering::SeqCst) != turn {
+        return;
+    }
+    let v = match read(host).await {
+        Ok(v) => v,
+        Err(Fail::SignedOut) => json!({ "signedIn": false }),
+        Err(e) => {
+            crate::diagnostics::note("spotify", "warning", &e.text());
+            // The lists already read still work; the song is unknown.
+            let lists = STATE.lock().lists.as_ref().map(|l| l.0.iter().map(|p| json!({ "uri": p.uri, "name": p.name })).collect::<Vec<_>>()).unwrap_or_default();
+            json!({ "signedIn": true, "error": e.text(), "playlists": lists })
+        }
+    };
+    if READS.load(Ordering::SeqCst) == turn {
+        host.emit("spotify:web", v);
+    }
+}
+
+// ---------- actions ----------
+
+/// Adds the song to the playlist `to`, or to the liked songs.
+pub async fn add(host: &HostRef, song: &str, to: Option<&str>) -> R<()> {
+    let Some(id) = to else {
+        return call(host, Method::PUT, "/me/library", &[("uris", song)], None).await.map(drop);
+    };
+    // Asked again: a double click, or the other PC, must not put it there twice.
+    let list = playlists(host).await?.into_iter().find(|p| p.id == id);
+    if let Some(list) = &list {
+        if holds(host, list, &[song.to_string()]).await.unwrap_or(None) == Some(true) {
+            return Ok(());
+        }
+    }
+    let v = call(host, Method::POST, &format!("/playlists/{id}/items"), &[], Some(json!({ "uris": [song] }))).await?;
+    added(id, song, &str_at(&v, "/snapshot_id"));
+    Ok(())
+}
+
+/// The lists kept in memory follow an add, rather than being read again.
+fn added(id: &str, song: &str, snapshot: &str) {
+    let mut s = STATE.lock();
+    if snapshot.is_empty() {
+        s.songs.remove(id);
+        return;
+    }
+    if let Some((snap, songs)) = s.songs.get_mut(id) {
+        *snap = snapshot.to_string();
+        songs.insert(song.to_string());
+    }
+    if let Some(p) = s.lists.as_mut().and_then(|(l, _)| l.iter_mut().find(|p| p.id == id)) {
+        p.snapshot = snapshot.to_string();
+    }
+}
+
+/// This PC among Spotify's devices, else any computer, else the first.
+fn pick_device(v: &Value, pc: &str) -> Option<String> {
+    let all: Vec<&Value> = v.get("devices").and_then(Value::as_array).into_iter().flatten().filter(|d| d.get("id").is_some_and(Value::is_string)).collect();
+    let is = |d: &&&Value, p: &str, s: &str| str_at(d, p).eq_ignore_ascii_case(s);
+    all.iter().find(|d| is(d, "/name", pc)).or_else(|| all.iter().find(|d| is(d, "/type", "Computer"))).or_else(|| all.first()).map(|d| str_at(d, "/id"))
+}
+
+/// Plays the playlist `uri`: where Spotify plays now, else on this PC, opening the app when it is closed.
+pub async fn play(host: &HostRef, uri: &str) -> R<()> {
+    let body = || Some(json!({ "context_uri": uri }));
+    match call(host, Method::PUT, "/me/player/play", &[], body()).await {
+        Err(Fail::NoDevice) => {}
+        r => return r.map(drop),
+    }
+    let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
+    for n in 0..8 {
+        if let Some(id) = pick_device(&get(host, "/me/player/devices", &[]).await?, &pc) {
+            match call(host, Method::PUT, "/me/player/play", &[("device_id", &id)], body()).await {
+                Err(Fail::NoDevice) => {}
+                r => return r.map(drop),
+            }
+        }
+        if n == 0 {
+            let _ = crate::win32::apps_enum::shell_open("spotify:", None);
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    Err(Fail::NoDevice)
+}
+
+pub async fn shuffle(host: &HostRef, on: bool) -> R<()> {
+    call(host, Method::PUT, "/me/player/shuffle", &[("state", if on { "true" } else { "false" })], None).await.map(drop)
+}
+
+/// A new random order for what comes next; the song that plays goes on.
+pub async fn reshuffle(host: &HostRef) -> R<()> {
+    shuffle(host, false).await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    shuffle(host, true).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_challenge_is_the_rfc_7636_one() {
+        assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap(), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        let (a, b) = (random().unwrap(), random().unwrap());
+        assert!(a != b && (43..=128).contains(&a.len()) && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)));
+    }
+
+    #[test]
+    fn only_the_answer_to_this_sign_in_counts() {
+        assert_eq!(answer("GET /callback?code=AQ%2Fx&state=me HTTP/1.1", "me"), Some(Ok("AQ/x".into())));
+        assert_eq!(answer("GET /callback?error=access_denied&state=me HTTP/1.1", "me"), Some(Err("access_denied".into())));
+        for other in ["GET /callback?code=x&state=other HTTP/1.1", "GET /callback?code=x HTTP/1.1", "GET /favicon.ico HTTP/1.1", "POST /callback?code=x&state=me HTTP/1.1", "", "GET"] {
+            assert_eq!(answer(other, "me"), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_page_gets_what_it_needs() {
+        let u = authorize_url("abc", REDIRECT, "st", "ch").unwrap();
+        let q: BTreeMap<_, _> = u.query_pairs().into_owned().collect();
+        assert_eq!((q["redirect_uri"].as_str(), q["code_challenge_method"].as_str(), q["client_id"].as_str()), (REDIRECT, "S256", "abc"));
+        assert!(REDIRECT.contains(&PORT.to_string()) && q["scope"].contains("playlist-modify-private"));
+    }
+
+    #[test]
+    fn a_song_goes_to_the_playlist_it_plays_from() {
+        let page = json!({ "items": [
+            { "id": "1", "uri": "spotify:playlist:1", "name": "Mía", "owner": { "id": "me" }, "collaborative": false, "snapshot_id": "a" },
+            { "id": "2", "uri": "spotify:playlist:2", "name": "De otro", "owner": { "id": "x" }, "collaborative": false, "snapshot_id": "b" },
+            { "id": "3", "uri": "spotify:playlist:3", "name": "Entre todos", "owner": { "id": "x" }, "collaborative": true, "snapshot_id": "c" },
+            null
+        ]});
+        let l = parse_playlists(&page, "me");
+        assert_eq!(l.iter().map(|p| p.editable).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(target("spotify:playlist:1", &l).map(|p| p.name).as_deref(), Some("Mía"));
+        assert_eq!(target("spotify:playlist:2", &l), None, "someone else's: the liked songs");
+        assert_eq!(target("spotify:album:9", &l), None);
+    }
+
+    #[test]
+    fn it_plays_on_this_pc_first() {
+        let v = json!({ "devices": [{ "id": "phone", "name": "iPhone", "type": "Smartphone" }, { "id": "lap", "name": "PORTATIL", "type": "Computer" }, { "id": "tower", "name": "Torre", "type": "Computer" }, { "id": null, "name": "TORRE" }] });
+        assert_eq!(pick_device(&v, "TORRE").as_deref(), Some("tower"));
+        assert_eq!(pick_device(&v, "OTRO").as_deref(), Some("lap"));
+        assert_eq!(pick_device(&json!({ "devices": [] }), "TORRE"), None);
+    }
+
+    #[test]
+    fn a_relinked_song_is_the_same_song() {
+        let song = json!({ "uri": "spotify:track:new", "linked_from": { "uri": "spotify:track:old" } });
+        assert_eq!(uris(&song).collect::<Vec<_>>(), ["spotify:track:new", "spotify:track:old"]);
+        assert_eq!(uris(&Value::Null).count(), 0);
+    }
+}

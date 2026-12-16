@@ -377,6 +377,8 @@ pub struct Dock {
     preview_alpha: f32,
     hover_app: Option<(String, f32)>,
     preview_press: Option<(usize, bool)>,
+    /// A press on one of the card's player buttons.
+    preview_control: Option<usize>,
     preview_stale: bool,
     /// The widgets on this dock, and the whole stored strip (apps included) for their order.
     pub widgets: Widgets,
@@ -545,6 +547,7 @@ impl Dock {
             preview_alpha: 0.0,
             hover_app: None,
             preview_press: None,
+            preview_control: None,
             preview_stale: false,
             widgets: Widgets::new(Vec::new()),
             layout_items: vec![Item { instance: "apps-default".into(), widget: "apps".into(), span: Span::Auto }],
@@ -851,7 +854,7 @@ impl Dock {
 
     /// A press or a drag holds the mouse whatever is under it.
     pub fn holds_pointer(&self) -> bool {
-        self.sbar.is_some() || self.press.is_some() || self.drag.is_some() || self.preview_press.is_some() || self.widgets.input.active.is_some() || self.grab.is_some() || self.resize.is_some() || self.pull.is_some() || self.wdrag.is_some() || self.adrag.is_some() || self.sdrag.is_some()
+        self.sbar.is_some() || self.press.is_some() || self.drag.is_some() || self.preview_press.is_some() || self.preview_control.is_some() || self.widgets.input.active.is_some() || self.grab.is_some() || self.resize.is_some() || self.pull.is_some() || self.wdrag.is_some() || self.adrag.is_some() || self.sdrag.is_some()
     }
 
     /// Something open keeps an auto-hiding dock on screen: a menu, a preview card, a press or a drag.
@@ -980,6 +983,7 @@ impl Dock {
         self.preview = None;
         self.preview_alpha = 0.0;
         self.preview_press = None;
+        self.preview_control = None;
     }
 
     /// The card for `app_id` over its icon (titles shortened with `m`).
@@ -991,13 +995,34 @@ impl Dock {
         let title_of = |t: &str, max: f32| preview::ellipsize(t, max, |x| m.measure(x, style)[0] / s);
         let pill = self.pill();
         let below = self.top().then_some(pill[1] + pill[3]);
-        let fresh = Preview::new(&self.apps[i], anchor, pill[1], below, self.window.0, self.rtl(), title_of);
+        let fresh = Preview::new(&self.apps[i], anchor, pill[1], below, self.window.0, self.rtl(), self.player_of(app_id).is_some(), title_of);
         let same = self.preview.as_ref().is_some_and(|p| p.app == app_id);
         self.preview = fresh;
         if !same {
             self.preview_alpha = 0.0;
             self.preview_press = None;
+            self.preview_control = None;
         }
+    }
+
+    /// The state of what `app_id` plays, when Windows' media controls follow it, and whether it is Spotify's own.
+    fn player_of(&self, app_id: &str) -> Option<(bool, &serde_json::Value)> {
+        use crate::widgets::media::{exe_key, same_app};
+        let app = self.apps.iter().find(|a| a.id == app_id)?;
+        let key = exe_key(app.exe_path.as_deref().unwrap_or(&app.id));
+        [(true, "spotify:state"), (false, "media:state")].into_iter().map(|(own, topic)| (own, self.widgets.data.get(topic))).find(|(_, m)| {
+            let text = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+            !text("title").is_empty() && same_app(&exe_key(text("sourceApp")), &key)
+        })
+    }
+
+    /// A player button of the card: previous, play / pause, next.
+    fn press_control(&mut self, app_id: &str, k: usize) {
+        use crate::widgets::Act;
+        use lucent_core::win32::media_smtc::MediaCommand;
+        let Some((own, _)) = self.player_of(app_id) else { return };
+        let c = [MediaCommand::Previous, MediaCommand::TogglePlayPause, MediaCommand::Next][k.min(2)];
+        self.widgets.push_act(if own { Act::Spotify(c) } else { Act::Media(c) });
     }
 
     fn key(&self, node: Node) -> Key {
@@ -1570,10 +1595,12 @@ impl Dock {
         } else {
             self.hover_app = None;
             let keep = self.preview.as_ref().is_some_and(|pv| pv.contains(self.cursor)) && quiet;
-            if self.preview.is_some() && !keep && self.preview_press.is_none() {
+            if self.preview.is_some() && !keep && self.preview_press.is_none() && self.preview_control.is_none() {
                 self.close_preview();
             }
         }
+        // The music started or stopped under the open card: its buttons come or go.
+        self.preview_stale |= self.preview.as_ref().is_some_and(|pv| pv.controls.is_some() != self.player_of(&pv.app).is_some());
         if std::mem::take(&mut self.preview_stale) {
             if let Some(id) = self.preview.as_ref().map(|p| p.app.clone()) {
                 if self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
@@ -2002,6 +2029,20 @@ impl Dock {
                 p.text(m, label, preview::TITLE_FONT, 400, false, tcx - lw / 2.0, tcy + s / 2.0 + 10.0, false, with_alpha(t.muted, a));
             }
         }
+        if let (Some(controls), Some((_, state))) = (pv.controls, self.player_of(&pv.app)) {
+            use widgets::ui::glyph;
+            let playing = state.get("status").and_then(serde_json::Value::as_str) == Some("Playing");
+            let can = |k: &str| state.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let buttons = [(glyph::PREV, 12.0, can("canPrevious")), (if playing { glyph::PAUSE } else { glyph::PLAY }, 15.0, true), (glyph::NEXT, 12.0, can("canNext"))];
+            for (k, (c, (g, size, on))) in controls.into_iter().zip(buttons).enumerate() {
+                if on && (self.preview_control == Some(k) || preview::inside(c, self.cursor)) {
+                    p.quad(Quad::new(c[0], c[1], c[2], c[3], t.card_hover).radius(c[2] / 2.0).opacity(a));
+                }
+                let g = g.to_string();
+                let gw = m.measure(&g, TextStyle { size: size * p.s, weight: 400, icons: true })[0] / p.s;
+                p.text(m, &g, size, 400, true, c[0] + (c[2] - gw) / 2.0, c[1] + c[3] / 2.0, false, with_alpha(t.text, if on { a } else { a * 0.3 }));
+            }
+        }
     }
 
     /// A pulled widget: a glass card of its size follows the pointer, rimmed once release takes it off
@@ -2279,6 +2320,10 @@ impl Dock {
                 return;
             }
         }
+        if let Some(k) = self.preview.as_ref().and_then(|pv| pv.control_at(p)) {
+            self.preview_control = Some(k);
+            return;
+        }
         if let Some(hit) = self.preview.as_ref().filter(|pv| preview::inside(pv.rect, p)).map(|pv| pv.item_at(p)) {
             // On the card: an item (or its close button); the card's own padding takes the press and does nothing.
             self.preview_press = hit;
@@ -2473,6 +2518,14 @@ impl Dock {
                 }
                 return Some(Command::Apply(NewSettings(Box::new(self.settings.clone()))));
             }
+        }
+        if let Some(k) = self.preview_control.take() {
+            let pv = self.preview.as_ref()?;
+            if button == Button::Left && pv.control_at(p) == Some(k) {
+                let app = pv.app.clone();
+                self.press_control(&app, k);
+            }
+            return None;
         }
         if let Some((i, close)) = self.preview_press.take() {
             let pv = self.preview.as_mut()?;
@@ -3355,6 +3408,38 @@ mod tests {
             d.set_apps(vec![app("a", &[]), app("b", &[]), app("c", &[])]);
             assert_eq!(d.apps.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
         }
+    }
+
+    #[test]
+    fn a_players_preview_has_its_buttons() {
+        use crate::widgets::Act;
+        use lucent_core::win32::media_smtc::MediaCommand;
+        let mut d = dock(Lang::En);
+        let song = |app: &str| serde_json::json!({ "title": "Song", "status": "Playing", "sourceApp": app, "canNext": true, "canPrevious": true });
+        let open = |d: &mut Dock| {
+            let c = centre(d, "c");
+            d.pointer_move(c);
+            d.frame(0.35, &mut Fixed, 1.0);
+            d.frame(0.35, &mut Fixed, 1.0);
+        };
+        d.widgets.data.apply("media:state", song("other.exe"));
+        open(&mut d);
+        assert!(d.preview.as_ref().is_some_and(|p| p.controls.is_none()), "another app plays");
+        // It starts playing under the open card.
+        d.widgets.data.apply("media:state", song("c.exe"));
+        d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        let next = d.preview.as_ref().unwrap().controls.expect("buttons")[2];
+        assert_eq!(click(&mut d, Button::Left, (next[0] + 8.0, next[1] + 8.0)), None);
+        assert!(d.preview.is_some(), "the card stays open");
+        let acts = d.frame(1.0 / 60.0, &mut Fixed, 1.0).acts;
+        assert!(acts.iter().any(|a| matches!(a, Act::Media(MediaCommand::Next))));
+        // Spotify's own state goes to Spotify, whatever the main player is.
+        d.widgets.data.apply("media:state", song("other.exe"));
+        d.widgets.data.apply("spotify:state", song("c.exe"));
+        let play = d.preview.as_ref().unwrap().controls.unwrap()[1];
+        click(&mut d, Button::Left, (play[0] + 8.0, play[1] + 8.0));
+        let acts = d.frame(1.0 / 60.0, &mut Fixed, 1.0).acts;
+        assert!(acts.iter().any(|a| matches!(a, Act::Spotify(MediaCommand::TogglePlayPause))));
     }
 
     #[test]

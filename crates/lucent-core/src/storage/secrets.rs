@@ -34,7 +34,7 @@ pub const KNOWN_SECRETS: &[&str] = &[
 ];
 
 pub fn set(db: &Db, name: &str, value: &str) -> Result<(), String> {
-    if !KNOWN_SECRETS.contains(&name) {
+    if !KNOWN_SECRETS.contains(&name) && name != crate::providers::spotify::REFRESH_TOKEN {
         return Err(format!("unknown secret '{name}'"));
     }
     let trimmed = value.trim();

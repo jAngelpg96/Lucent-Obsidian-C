@@ -87,6 +87,8 @@ pub struct ProviderConfig {
     pub instagram_user_id: String,
     pub tiktok_username: String,
     pub gmail_address: String,
+    /// The user's own Spotify app (`providers::spotify`); not a secret.
+    pub spotify_client_id: String,
     pub api_counter_url: String,
     pub api_counter_json_path: String,
     pub api_counter_label: String,
@@ -111,6 +113,7 @@ impl Default for ProviderConfig {
             instagram_user_id: String::new(),
             tiktok_username: String::new(),
             gmail_address: String::new(),
+            spotify_client_id: String::new(),
             api_counter_url: String::new(),
             api_counter_json_path: String::new(),
             api_counter_label: "API calls".into(),
