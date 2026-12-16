@@ -989,6 +989,7 @@ fn build() -> Table {
     b.row(K("settings.hideFullscreen"), Some("settings.hideFullscreenHint"), toggle!(hide_on_fullscreen));
     b.row(K("settings.hideMaximized"), None, toggle!(hide_on_maximized));
     b.row(K("settings.keepOtherScreens"), Some("settings.keepOtherScreensHint"), toggle!(keep_other_screens)).show = |s| s.dock_all_monitors && (s.hide_on_fullscreen || s.game_mode);
+    b.row(K("settings.edgeClock"), Some("settings.edgeClockHint"), toggle!(edge_clock)).show = |s| s.dock_all_monitors && s.keep_other_screens && s.auto_hide_dock && (s.hide_on_fullscreen || s.game_mode);
     b.row(K("settings.macosWindowAnimation"), Some("settings.macosWindowAnimationHint"), toggle!(macos_window_animation));
     b.row(
         K("settings.windowAnimationStyle"),

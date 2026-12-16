@@ -23,8 +23,8 @@ use crate::win32::apps_enum;
 const KIND: &str = "lucent-obsidian-setup";
 const FORMAT: u32 = 1;
 /// The kv keys that make the setup; one missing from a file is cleared here, so the bar ends up the same.
-const KEYS: [&str; 12] = [
-    "settings", "layout", "pinned_apps", "start_pins", "screen_settings", "pinned_widgets", "floating_pictures", "island_widget", "island_pos", "profiles", "launcher_apps",
+const KEYS: [&str; 13] = [
+    "settings", "layout", "pinned_apps", "start_pins", "screen_settings", "pinned_widgets", "floating_pictures", "island_widget", "island_pos", "profiles", "launcher_apps", "edge_clock",
     crate::providers::spotify::PINS,
 ];
 /// Same, by the start of the key: a screen's own widgets, a pinned folder's order.

@@ -46,6 +46,9 @@ pub enum Event {
     Maximized(usize, bool),
     /// « Mode jeu »: a game is in front (every dock steps back, Lucent goes quiet) or not any more.
     Game(bool),
+    /// The edge clock of dock `index`: its bar is auto-hidden while a game or fullscreen app keeps another screen's bar
+    /// away (true), or not any more.
+    EdgeClock(usize, bool),
 }
 
 /// What the watcher knows of one dock (screen physical px), kept current by the event loop.
@@ -88,6 +91,7 @@ struct State {
     /// Over a fullscreen app, the cursor resting at the docked edge brings the dock back until it leaves.
     fullscreen_reveal: bool,
     keep_others: bool,
+    edge_clock: bool,
 }
 
 /// What `set_docks` needs besides the docks.
@@ -105,6 +109,8 @@ pub struct Rules {
     pub fullscreen_reveal: bool,
     /// Only the screen a game or fullscreen app covers loses its dock, and for as long as it is covered.
     pub keep_others: bool,
+    /// The bar's clock stays at the edge of a free screen while its bar is hidden and another screen is covered.
+    pub edge_clock: bool,
 }
 
 #[derive(Clone)]
@@ -121,6 +127,7 @@ impl Watch {
         (s.docks, s.auto_hide, s.hide_on_fullscreen, s.edge, s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others) = (docks, r.auto_hide, r.hide_on_fullscreen, Some(r.edge), r.desktop_only, r.fullscreen_reveal, r.game_mode, r.keep_others);
         s.hide_on_maximized = r.hide_on_maximized;
         s.show_on_bare_desktop = r.show_on_bare_desktop;
+        s.edge_clock = r.edge_clock;
         drop(s);
         self.poke();
     }
@@ -155,6 +162,10 @@ struct PerDock {
     peek: bool,
     dwell: EdgeDwell,
     stale: StaleHold,
+    /// A game or fullscreen app keeps this screen's bar away (an edge peek aside).
+    covered: bool,
+    /// Its edge clock is wanted.
+    clock: bool,
 }
 
 /// « Seulement sur le bureau » (Lucent 2.1.5 `desktop_in_front`): the desktop, a shell surface (Start, Alt+Tab, the
@@ -193,19 +204,19 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut was_gaming = false;
     let (mut bare, mut bare_at): (Vec<bool>, Option<Instant>) = (Vec::new(), None);
     loop {
-        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, show_bare) = {
+        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, show_bare, edge_clock) = {
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
                 bare_at = None;
-                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
+                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default(), covered: false, clock: false }).collect();
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
                 if std::mem::take(&mut d.revealed) {
                     st.auto = AutoHide::default();
                 }
             }
-            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others, s.show_on_bare_desktop)
+            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others, s.show_on_bare_desktop, s.edge_clock)
         };
         let now = Instant::now();
         let front = unsafe { GetForegroundWindow() };
@@ -251,6 +262,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             } else {
                 st.cover = 0;
             }
+            st.covered = full;
             // `fullscreen_reveal`, over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock
             // until the cursor leaves it, then it hides again.
             if full && reveal {
@@ -317,6 +329,17 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 }
             }
             fast |= st.auto.is_leaving() || near_any(c, &[d.window], NEAR_PX);
+        }
+        // The edge clock: a screen whose bar is slid away by auto-hide, while another screen's bar is kept away.
+        for i in 0..per.len() {
+            let other = per.iter().enumerate().any(|(j, o)| j != i && o.covered);
+            let want = edge_clock && other && !per[i].covered && per[i].auto.is_hidden();
+            if want != per[i].clock {
+                per[i].clock = want;
+                if !send(Event::EdgeClock(i, want)) {
+                    return;
+                }
+            }
         }
         if now.duration_since(last_tick) >= MONITOR_POLL {
             last_tick = now;

@@ -220,6 +220,9 @@ pub struct Settings {
     pub gpu_preference: String,
     /// A fullscreen app or a game hides only the bar of its own screen, for as long as it covers it.
     pub keep_other_screens: bool,
+    /// While a game or fullscreen app covers one screen, another screen whose bar is auto-hidden keeps the bar's clock
+    /// at its edge (it fades out when the bar comes up). On by default.
+    pub edge_clock: bool,
     /// Widgets on the bar cannot be dragged, resized, pulled off or removed.
     pub lock_widgets: bool,
     /// The bar's ends, inner rim and Start button cannot be dragged to resize it (Settings still can).
@@ -393,6 +396,7 @@ impl Default for Settings {
             show_on_bare_desktop: true,
             gpu_preference: "auto".into(),
             keep_other_screens: true,
+            edge_clock: true,
             lock_widgets: false,
             lock_bar_size: false,
             font: "Inter".into(),

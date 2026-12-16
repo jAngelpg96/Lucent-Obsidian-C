@@ -25,6 +25,7 @@ mod automations;
 mod diag;
 mod corner;
 mod dock;
+mod edge_clock;
 mod floating;
 mod genie_gpu;
 mod motion;
@@ -1083,6 +1084,9 @@ struct App {
     undoing: bool,
     /// Pictures floating over every window, and the saved ones still to open once the main dock is up.
     floaters: Vec<floating::Floater>,
+    /// The clock kept at a free screen's edge while a game covers another one (`edge_clock.rs`), and where it sits.
+    edge_clocks: Vec<edge_clock::EdgeClock>,
+    edge_place: edge_clock::Place,
     /// Dock widgets dropped on the screen (`pinned.rs`), and the saved ones waiting for the main dock.
     /// A drag held over an app icon: (its window, since, brought forward).
     drag_hover: Option<(i64, Instant, bool)>,
@@ -2210,6 +2214,7 @@ impl App {
                     self.runner.send(Act::GameBoost);
                 }
             }
+            watch::Event::EdgeClock(i, on) => self.set_edge_clock(event_loop, i, on),
             watch::Event::Maximized(i, on) => {
                 let Some(bar) = self.bars.get_mut(i) else { return };
                 bar.dock.wide = on;
@@ -2253,13 +2258,15 @@ impl App {
     }
 
     /// The docks, auto-hide and fullscreen rules for the watcher.
-    fn sync_watch(&self) {
+    fn sync_watch(&mut self) {
+        // The watcher starts over: it says again which screens want the edge clock.
+        self.edge_clocks.clear();
         let docks = self.bars.iter().map(|b| watch::Dock { monitor: b.monitor_rect, window: b.window_rect, rects: Vec::new(), scale: b.scale, hold: false, revealed: false, hwnd: b.hwnd.0 as isize, edge: Some(DockEdge::parse(&b.dock.settings.position)) }).collect();
         let s = &self.settings;
         // Kept on the other screens; over the covered one, only the (hidden) edge setting brings the bar up, so reaching for
         // a video's own controls or aiming low in a game never does.
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
-        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: s.fullscreen_dwell_reveal, keep_others };
+        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: s.fullscreen_dwell_reveal, keep_others, edge_clock: s.edge_clock };
         self.watch.set_docks(docks, rules);
     }
 
@@ -2611,6 +2618,69 @@ impl App {
             p.panel.redraw();
         }
         p.wake = frame.wake.map(|w| Instant::now() + Duration::from_secs_f32(w));
+    }
+
+    /// Show (fading in) or fade out the clock at the edge of dock `i`'s screen.
+    fn set_edge_clock(&mut self, event_loop: &ActiveEventLoop, i: usize, on: bool) {
+        let Some(bar) = self.bars.get(i) else { return };
+        let edge = DockEdge::parse(&bar.dock.settings.position);
+        // Made again when its screen or edge changed since.
+        self.edge_clocks.retain(|c| c.bar != i || (c.mon == bar.monitor_rect && c.edge == edge));
+        if let Some(c) = self.edge_clocks.iter_mut().find(|c| c.bar == i) {
+            return c.set_want(on);
+        }
+        if !on {
+            return;
+        }
+        // The bar's own clock tile size (one unit when the bar has none).
+        let span = bar.dock.layout_items.iter().find(|it| it.widget == "clock").map(|it| it.span).filter(|s| s.units() > 0.0).unwrap_or(widgets::Span::One);
+        let (mon, scale, size) = (bar.monitor_rect, bar.scale, bar.dock.size);
+        let exclude = self.panels_excluded();
+        match edge_clock::EdgeClock::new(event_loop, &mut self.gpus, i, mon, edge, scale, span, &size, self.edge_place, self.lang, exclude) {
+            Ok(mut c) => {
+                c.set_want(true);
+                self.edge_clocks.push(c);
+            }
+            Err(e) => eprintln!("lucent-obsidian: edge clock: {e}"),
+        }
+    }
+
+    fn edge_clock_event(&mut self, k: usize, event: WindowEvent) {
+        let redraw = matches!(event, WindowEvent::RedrawRequested);
+        if let edge_clock::Out::Moved = self.edge_clocks[k].event(&event) {
+            self.save_edge_place(self.edge_clocks[k].place);
+        }
+        if !redraw {
+            return;
+        }
+        let Some(bar) = self.bars.get(self.edge_clocks[k].bar).or(self.bars.first()) else { return };
+        // Like the bar: its theme (music colours too) and size.
+        let theme = bar.dock.music_theme().unwrap_or_else(|| bar.dock.theme.clone());
+        let style = panel::Style { settings: &self.settings, theme: &theme, size: &bar.dock.size, lang: self.lang };
+        let (frame, toggled) = self.edge_clocks[k].draw(&style, &bar.dock.widgets.data);
+        for a in frame.acts {
+            self.runner.send(a);
+        }
+        if toggled {
+            let place = edge_clock::Place { locked: !self.edge_clocks[k].place.locked, ..self.edge_clocks[k].place };
+            self.save_edge_place(place);
+        }
+        let c = &mut self.edge_clocks[k];
+        if frame.moving {
+            c.panel.redraw();
+        }
+        c.wake = frame.wake.map(|w| Instant::now() + Duration::from_secs_f32(w));
+    }
+
+    /// Every edge clock takes the new place (one for all screens), and it is kept.
+    fn save_edge_place(&mut self, place: edge_clock::Place) {
+        self.edge_place = place;
+        for c in &mut self.edge_clocks {
+            c.place = place;
+        }
+        if let Err(e) = self.host.db().kv_set(edge_clock::KV, &edge_clock::to_json(place)) {
+            eprintln!("lucent-obsidian: edge clock place not saved: {e}");
+        }
     }
 
     fn open_floater(&mut self, event_loop: &ActiveEventLoop, saved: &floating::Saved) {
@@ -2981,7 +3051,7 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, new.show_on_bare_desktop, &new.position) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, old.show_on_bare_desktop, &old.position) {
+            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, new.show_on_bare_desktop, &new.position, new.edge_clock) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, old.show_on_bare_desktop, &old.position, old.edge_clock) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
@@ -3790,6 +3860,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(k) = self.floaters.iter().position(|f| f.panel.window.id() == id) {
             return self.floater_event(k, event);
         }
+        if let Some(k) = self.edge_clocks.iter().position(|c| c.panel.window.id() == id) {
+            return self.edge_clock_event(k, event);
+        }
         if let Some(k) = self.pinned.iter().position(|p| p.panel.window.id() == id) {
             return self.pinned_event(k, event);
         }
@@ -3999,6 +4072,12 @@ impl ApplicationHandler<UserEvent> for App {
         for f in &mut self.floaters {
             f.tick(now);
         }
+        for c in &mut self.edge_clocks {
+            if c.wake.is_some_and(|w| now >= w) {
+                c.wake = None;
+                c.panel.redraw();
+            }
+        }
         for p in &mut self.pinned {
             if p.wake.is_some_and(|w| now >= w) {
                 p.wake = None;
@@ -4157,7 +4236,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let save = self.island.as_ref().and_then(|is| is.save_at);
-        let next = self.bars.iter().filter_map(|b| b.wake_at).chain(self.media_due).chain(self.anims.values().map(|a| a.2)).chain(self.floaters.iter().filter_map(|f| f.due)).chain(self.pinned.iter().flat_map(|p| [p.wake, p.save_at]).flatten()).chain(self.island_wake).chain(save).chain(self.toast_due).chain(self.prayer_due).chain(self.calendar_due).chain(self.picker.as_ref().and_then(|p| p.wake)).chain(self.settings_panel.as_ref().and_then(|p| p.wake)).chain(self.settings_save).chain(self.switcher.as_ref().and_then(|s| s.due)).min();
+        let next = self.bars.iter().filter_map(|b| b.wake_at).chain(self.media_due).chain(self.anims.values().map(|a| a.2)).chain(self.floaters.iter().filter_map(|f| f.due)).chain(self.edge_clocks.iter().filter_map(|c| c.wake)).chain(self.pinned.iter().flat_map(|p| [p.wake, p.save_at]).flatten()).chain(self.island_wake).chain(save).chain(self.toast_due).chain(self.prayer_due).chain(self.calendar_due).chain(self.picker.as_ref().and_then(|p| p.wake)).chain(self.settings_panel.as_ref().and_then(|p| p.wake)).chain(self.settings_save).chain(self.switcher.as_ref().and_then(|s| s.due)).min();
         let next = next.into_iter().chain(self.ambiance.due()).chain(self.ambient_cover_due).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -4441,6 +4520,7 @@ fn main() {
     // Empty = closed (an unreadable layout would read as the default one, which has a media widget).
     let db_island = host.db().kv_get(KV_ISLAND).filter(|j| !j.trim().is_empty()).and_then(|j| widgets::layout(Some(&j), &[]).into_iter().find(|it| it.widget == "media"));
     let db_floats = host.db().kv_get("floating_pictures").map(|j| floating::parse(&j)).unwrap_or_default();
+    let edge_place = edge_clock::parse(host.db().kv_get(edge_clock::KV).as_deref());
     let db_start_pins: Option<Vec<serde_json::Value>> = host.db().kv_get("start_pins").and_then(|j| serde_json::from_str(&j).ok());
     let mut app = App {
         options,
@@ -4504,6 +4584,8 @@ fn main() {
         history: Vec::new(),
         undoing: false,
         floaters: Vec::new(),
+        edge_clocks: Vec::new(),
+        edge_place,
         drag_hover: None,
         pinned: Vec::new(),
         pinned_pending: db_pinned,
