@@ -36,13 +36,18 @@ impl View<'_> {
     }
 }
 
-/// The unconfigured / error / loading tile. A click on an error tile refetches.
-// shortcut: « Set up » cannot open Settings yet (the Settings window is Step 3b); the click refetches instead.
+/// What a click does on a tile with nothing to show.
+pub fn retry(v: &View, id: &str) -> Act {
+    if v.status == "unconfigured" { Act::OpenSetting(id.to_string()) } else { Act::Refresh(id.to_string()) }
+}
+
+/// The unconfigured / error / loading tile. A click refetches after an error, and leads to its place in Settings when it
+/// has to be set up.
 pub fn state_tile(ui: &mut Ui, r: [f32; 4], span: Span, id: &str, mark: Mark, name: &str, v: &View) {
     let cx = ui.cx;
     let loading = v.status == "loading";
     if ui.card(r, !loading) {
-        ui.act(Act::Refresh(id.to_string()));
+        ui.act(retry(v, id));
     }
     let cy = r[1] + r[3] / 2.0;
     let (text_c, muted) = (cx.theme.text, cx.theme.muted);

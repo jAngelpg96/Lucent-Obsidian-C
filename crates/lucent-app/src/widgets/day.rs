@@ -10,7 +10,7 @@ use super::calendar::{self, day_start};
 use super::data::{num, text};
 use super::provider;
 use super::ui::{AMBER, GREEN, RED, Ui, glyph};
-use super::{Act, Cx, DockWidget, Need, Span, brand, format};
+use super::{Cx, DockWidget, Need, Span, brand, format};
 use crate::ui::paint::Align;
 use crate::ui::theme::with_alpha;
 
@@ -44,9 +44,8 @@ impl DockWidget for DayTimeline {
     fn tile(&mut self, ui: &mut Ui, r: [f32; 4], span: Span) {
         let cx = ui.cx;
         let v = provider::view(cx, "calendar");
-        // shortcut: with no calendar a click refetches (Settings › Calendar is Step 3b), like `state_tile`.
         if ui.card(r, v.data.is_none()) {
-            ui.act(Act::Refresh("calendar".into()));
+            ui.act(provider::retry(&v, "calendar"));
         }
         let now = cx.now.timestamp_millis();
         let today = cx.now.date_naive();

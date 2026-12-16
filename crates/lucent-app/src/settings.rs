@@ -830,6 +830,43 @@ fn data_dir() -> String {
     std::env::var("APPDATA").map(|a| format!("{a}\\lucent")).unwrap_or_default()
 }
 
+/// The row that connects `id` (a provider's id, as its widget asks for it): what is still missing first.
+pub fn row_of(id: &str, s: &Settings, secrets: &[String]) -> Option<usize> {
+    let tb = table();
+    let has = |name: &str| secrets.iter().any(|x| x == name);
+    let label = |k: &'static str| tb.rows.iter().position(|r| matches!(r.label, Label::Key(l) if l == k));
+    let account = |name: &str| tb.rows.iter().position(|r| r.tab == Tab::Accounts && matches!(tb.secs[r.sec].title, Label::Raw(n) if n == name));
+    // A token in Accounts, then who it is about in Integrations.
+    let both = |token: &str, name: &str, who: &'static str| if has(token) { label(who) } else { account(name) };
+    match id {
+        "spotify" => label(if s.providers.spotify_client_id.trim().is_empty() { "spotify.create" } else { "spotify.clientId" }),
+        "claude" => account("Claude"),
+        "chatgpt" => account("ChatGPT"),
+        "gemini" => account("Gemini"),
+        // Read through its own program, once that is allowed.
+        "antigravity" => if s.providers.use_local_cli_credentials { account("Antigravity") } else { label("settings.localCli") },
+        "grok" => account("Grok (xAI)"),
+        "deepseek" => account("DeepSeek"),
+        "glm" => account("GLM (Z.ai)"),
+        "stripe" => account("Stripe"),
+        "polar" => account("Polar"),
+        "dodo" => account("Dodo Payments"),
+        "datafast" => account("DataFast"),
+        "gmail" => both("gmail_app_password", "Gmail", "settings.gmailAddress"),
+        "x" => both("x_bearer_token", "X", "settings.xHandle"),
+        "youtube" => both("youtube_api_key", "YouTube", "settings.youtubeChannel"),
+        "instagram" => both("instagram_access_token", "Instagram", "settings.instagramId"),
+        "github" => account("GitHub"),
+        "tiktok" => label("settings.tiktokHandle"),
+        "leetcode" => label("settings.leetcodeUser"),
+        "api_counter" => label("settings.endpointUrl"),
+        "calendar" => label("settings.saveFeeds"),
+        "weather" => label("weather.searchCity"),
+        "prayer" => tb.rows.iter().position(|r| matches!(r.ctl, Ctl::Custom(Custom::Prayer))),
+        _ => None,
+    }
+}
+
 fn calendar_status(c: &Ctx) -> String {
     let p = c.data.provider("calendar");
     match text(p, "status") {
@@ -1598,6 +1635,13 @@ impl SettingsPanel {
             self.st.tab = t;
             self.st.launcher = true;
         }
+        crate::overlay::set_focusable(self.panel.hwnd, true);
+        self.panel.redraw();
+    }
+
+    /// To the front, on row `i`, outlined like a search's answer (`row_of`).
+    pub fn show_row(&mut self, i: usize) {
+        self.st.go(i);
         crate::overlay::set_focusable(self.panel.hwnd, true);
         self.panel.redraw();
     }
@@ -2976,6 +3020,24 @@ mod tests {
         for r in &tb.rows {
             assert_eq!(tb.secs[r.sec].tab, r.tab, "a section spans two tabs");
         }
+    }
+
+    #[test]
+    fn every_provider_leads_to_its_own_row() {
+        let (mut s, tb) = (Settings::default(), table());
+        let ids = ["spotify", "claude", "chatgpt", "gemini", "antigravity", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x", "youtube", "instagram", "github", "tiktok", "leetcode", "api_counter", "calendar", "weather", "prayer"];
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            let i = row_of(id, &s, &[]).unwrap_or_else(|| panic!("{id} leads nowhere"));
+            assert!(seen.insert(i), "{id} shares a row");
+        }
+        assert_eq!(row_of("", &s, &[]), None);
+        // What is still missing: the handle once the token is there, the sign-in once the app is.
+        let i = row_of("x", &s, &["x_bearer_token".into()]).unwrap();
+        assert_eq!(tb.rows[i].tab, Tab::Integrations);
+        let create = row_of("spotify", &s, &[]);
+        s.providers.spotify_client_id = "abc".into();
+        assert!(row_of("spotify", &s, &[]) > create);
     }
 
     #[test]

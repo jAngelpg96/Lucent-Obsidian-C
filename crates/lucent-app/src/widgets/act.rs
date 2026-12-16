@@ -185,6 +185,8 @@ pub enum Act {
     LoadProfiles,
     /// Lucent's own settings (the Step 4 hook; main.rs runs it).
     LucentSettings,
+    /// Settings, on the row that connects this (a provider's id, `spotify`…); see `settings::row_of`.
+    OpenSetting(String),
     /// A card on the toast overlay (main.rs shows it).
     Toast(crate::toast::Toast),
     /// Settings: store (or with "" remove) a DPAPI secret, answered as `secrets` (the stored names).
@@ -500,7 +502,7 @@ fn spotify_web(host: &HostRef, rt: &tokio::runtime::Handle, op: SpotifyOp) {
             SpotifyOp::SignOut => (spotify::sign_out(&host).map_err(spotify::Fail::Network), 0),
         };
         if let Err(e) = r {
-            spotify_toast(&host, &spotify_failure(lucent_core::i18n::Lang::parse(&host.settings().language), &e), "warning");
+            spotify_failed(&host, &e);
         }
         spotify::refresh(&host, std::time::Duration::from_millis(wait)).await;
     });
@@ -516,6 +518,22 @@ fn spotify_failure(lang: lucent_core::i18n::Lang, e: &lucent_core::providers::sp
     }
 }
 
+/// The failure as a toast; signed out: with the button that leads to the sign-in.
+fn spotify_failed(host: &HostRef, e: &lucent_core::providers::spotify::Fail) {
+    let line = spotify_failure(lucent_core::i18n::Lang::parse(&host.settings().language), e);
+    if *e == lucent_core::providers::spotify::Fail::SignedOut { connect_toast(host, "spotify", "Spotify", &line) } else { spotify_toast(host, &line, "warning") }
+}
+
+/// « This has to be connected first », with a button to its place in Settings.
+fn connect_toast(host: &HostRef, id: &str, name: &str, line: &str) {
+    let lang = lucent_core::i18n::Lang::parse(&host.settings().language);
+    host.emit("toast", serde_json::json!({
+        "id": id, "kind": "warning", "title": name, "subtitle": line, "durationMs": 12000,
+        "actionLabel": lucent_core::i18n::ui(lang, "connect.open"),
+        "action": { "kind": "window", "label": format!("settings:{id}") },
+    }));
+}
+
 fn spotify_toast(host: &HostRef, text: &str, kind: &str) {
     host.emit("toast", serde_json::json!({ "id": "spotify", "kind": kind, "title": "Spotify", "subtitle": text }));
 }
@@ -526,7 +544,7 @@ fn spotify_sign_in(host: &HostRef, rt: &tokio::runtime::Handle) {
     use lucent_core::providers::spotify;
     let lang = Lang::parse(&host.settings().language);
     if host.settings().providers.spotify_client_id.trim().is_empty() {
-        return spotify_toast(host, ui(lang, "spotify.noClient"), "warning");
+        return connect_toast(host, "spotify", "Spotify", ui(lang, "spotify.noClient"));
     }
     let grant = match spotify::ask(host, ui(lang, "spotify.browserDone")) {
         Ok(Some(g)) => g,
@@ -537,7 +555,7 @@ fn spotify_sign_in(host: &HostRef, rt: &tokio::runtime::Handle) {
     rt.spawn(async move {
         match spotify::finish(&host, grant).await {
             Ok(()) => spotify_toast(&host, ui(lang, "spotify.connected"), "success"),
-            Err(e) => spotify_toast(&host, &spotify_failure(lang, &e), "warning"),
+            Err(e) => spotify_failed(&host, &e),
         }
         spotify::refresh(&host, std::time::Duration::ZERO).await;
     });
@@ -666,6 +684,8 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::Seek(ms) => report("seek", media_smtc::seek(Scope::Any, ms)),
         Act::Spotify(c) => report("spotify", media_smtc::send(Scope::Spotify, c)),
         Act::SpotifySeek(ms) => report("seek", media_smtc::seek(Scope::Spotify, ms)),
+        // From any window (a tile, a toast, a floating widget): the app opens it.
+        Act::OpenSetting(id) => emit("open:setting", Value::String(id)),
         Act::SpotifyWeb(op) => spotify_web(host, rt, op),
         // Its own link: starts it, or brings its window forward (installer and Store versions alike).
         Act::OpenSpotify => slow("spotify", || report("spotify", apps_enum::shell_open("spotify:", None))),

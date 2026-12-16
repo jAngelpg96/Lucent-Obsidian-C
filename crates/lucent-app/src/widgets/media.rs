@@ -178,7 +178,9 @@ impl Media {
         };
         let Some(w) = w else {
             if pill(ui, [r[0], y, r[2], 30.0], cx.t("spotify.connect"), false) {
-                ui.act(Act::SignIn("spotify"));
+                // No app of the user's yet: nothing to sign in to.
+                let ready = !cx.settings.providers.spotify_client_id.trim().is_empty();
+                ui.act(if ready { Act::SignIn("spotify") } else { Act::OpenSetting("spotify".into()) });
             }
             return 30.0;
         };

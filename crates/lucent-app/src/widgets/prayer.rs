@@ -152,7 +152,9 @@ impl DockWidget for Prayer {
         let v = view(cx, "prayer");
         let Some(d) = v.data else {
             if v.status == "unconfigured" {
-                ui.card(r, false);
+                if ui.card(r, true) {
+                    ui.act(Act::OpenSetting("prayer".into()));
+                }
                 let cy = r[1] + r[3] / 2.0;
                 ui.glyph(glyph::MOON, 18.0, ui.at(r, 10.0, 18.0) + 9.0, cy, cx.theme.text);
                 let w = r[2] - 44.0;

@@ -354,7 +354,9 @@ impl Toasts {
             }
             match acted {
                 Some(Some(ToastAction::Open { target })) => ui.act(Act::OpenTarget(target)),
-                Some(Some(ToastAction::Window { label })) if label == "settings" => ui.act(Act::LucentSettings),
+                Some(Some(ToastAction::Window { label })) if label == "settings" || label.starts_with("settings:") => {
+                    ui.act(Act::OpenSetting(label.strip_prefix("settings:").unwrap_or_default().to_string()));
+                }
                 _ => {}
             }
             // Any click on the card ends it (the buttons included, once they ran).

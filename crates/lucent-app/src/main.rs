@@ -3571,6 +3571,14 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
+            UserEvent::Data(topic, v) if topic == "open:setting" => {
+                self.open_settings(event_loop, None);
+                let id = v.as_str().unwrap_or_default();
+                let secrets = lucent_core::storage::secrets::names(self.host.db());
+                if let (Some(p), Some(row)) = (&mut self.settings_panel, settings::row_of(id, &self.settings, &secrets)) {
+                    p.show_row(row);
+                }
+            }
             UserEvent::Data(topic, _) if topic == "open:games" => self.open_settings(event_loop, Some(settings::Tab::Gaming)),
             UserEvent::Data(topic, v) if topic == "game:boosted" => {
                 self.boosted_at = Some(Instant::now());

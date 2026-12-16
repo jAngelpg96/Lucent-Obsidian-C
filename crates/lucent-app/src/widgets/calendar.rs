@@ -462,7 +462,6 @@ impl DockWidget for Calendar {
                 }
             }
         } else if v.data.is_none() && day_events.is_empty() {
-            // shortcut: « Add calendar feed » refetches until the Settings window lands (Step 3b), like `state_tile`.
             let label = cx.t("calendar.addFeed");
             let pw = ui.measure(label, 12.0, 600) + 20.0;
             let p = [ui.at(body, 4.0, pw), body[1] + 4.0, pw, 26.0];
@@ -470,7 +469,7 @@ impl DockWidget for Calendar {
             ui.quad(Quad::new(p[0], p[1], pw, 26.0, fill).radius(13.0));
             ui.label(label, 12.0, 600, p[0], pw, p[1] + 13.0, Align::Center, accent);
             if ui.clicked(p) {
-                ui.act(Act::Refresh("calendar".into()));
+                ui.act(provider::retry(&v, "calendar"));
             }
         } else if day_events.is_empty() {
             let beyond = v.data.is_some() && selected >= today + Duration::days(LOADED_DAYS);
