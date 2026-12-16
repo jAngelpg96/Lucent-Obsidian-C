@@ -486,6 +486,9 @@ pub enum SpotifyOp {
     Play(String),
     Shuffle(bool),
     Reshuffle,
+    Repeat(bool),
+    /// A playlist's pin in the widget's list.
+    Pin(String, bool),
     SignOut,
 }
 
@@ -499,6 +502,11 @@ fn spotify_web(host: &HostRef, rt: &tokio::runtime::Handle, op: SpotifyOp) {
             SpotifyOp::Play(uri) => (spotify::play(&host, uri).await, 1200),
             SpotifyOp::Shuffle(on) => (spotify::shuffle(&host, *on).await, 500),
             SpotifyOp::Reshuffle => (spotify::reshuffle(&host).await, 500),
+            SpotifyOp::Repeat(on) => (spotify::repeat_song(&host, *on).await, 500),
+            SpotifyOp::Pin(uri, on) => {
+                spotify::pin(&host, uri, *on);
+                (Ok(()), 0)
+            }
             SpotifyOp::SignOut => (spotify::sign_out(&host).map_err(spotify::Fail::Network), 0),
         };
         if let Err(e) = r {

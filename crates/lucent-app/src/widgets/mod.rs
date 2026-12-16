@@ -331,6 +331,12 @@ pub trait DockWidget {
     fn flyout(&mut self, _ui: &mut Ui, _r: [f32; 4]) -> f32 {
         0.0
     }
+    /// Width of a second card beside the open flyout, when it shows one.
+    fn side_width(&self, _cx: &Cx) -> Option<f32> {
+        None
+    }
+    /// Paint that card's content in `r`, as tall as the flyout.
+    fn side(&mut self, _ui: &mut Ui, _r: [f32; 4]) {}
     /// The flyout just opened (reset a query, ask for fresh data).
     fn opened(&mut self, _acts: &mut Vec<Act>) {}
     /// Data it reads, `open` = its flyout is open.
@@ -399,10 +405,34 @@ pub fn place_flyout(anchor: [f32; 4], w: f32, h: f32, window_w: f32, below: bool
     [x, y, w, h]
 }
 
+/// The flyout's card at `main` and a second one `sw` wide beside it: at the reading end, else on the other side, else
+/// there with the first pushed over just enough. Answers both.
+fn place_side(main: [f32; 4], sw: f32, window_w: f32, rtl: bool) -> ([f32; 4], [f32; 4]) {
+    let right = main[0] + main[2] + SIDE_GAP;
+    let left = main[0] - SIDE_GAP - sw;
+    let (fits_right, fits_left) = (right + sw <= window_w - EDGE, left >= EDGE);
+    let (x, main) = match (fits_right, fits_left) {
+        (true, true) => (if rtl { left } else { right }, main),
+        (true, false) => (right, main),
+        (false, true) => (left, main),
+        (false, false) => {
+            let x = window_w - EDGE - sw;
+            (x, [(x - SIDE_GAP - main[2]).max(EDGE), main[1], main[2], main[3]])
+        }
+    };
+    (main, [x, main[1], sw, main[3]])
+}
+
+const SIDE_GAP: f32 = 8.0;
+
 pub struct Flyout {
     pub index: usize,
-    /// The card, CSS px in the window (last frame).
+    /// The card, CSS px in the window (last frame); with its second card, the box of both.
     pub rect: [f32; 4],
+    /// The flyout's own card.
+    main: [f32; 4],
+    /// Fade-in of the second card.
+    side: f32,
     pub alpha: f32,
     pub closing: bool,
     /// Its window had room for it (else it stays invisible for the frame the window grows).
@@ -586,7 +616,7 @@ impl Widgets {
             // From a shown neighbour: no fade, the card slides over from where that one is.
             let slide = self.flyout.as_ref().filter(|f| !f.closing && f.alpha > 0.5 && f.rect[3] > 0.0).map(|f| (f.rect, 0.0));
             let (alpha, fits) = if slide.is_some() { (1.0, true) } else { (0.0, false) };
-            self.flyout = Some(Flyout { index: i, rect: [0.0; 4], alpha, closing: false, fits, need: 0.0, slide });
+            self.flyout = Some(Flyout { index: i, rect: [0.0; 4], main: [0.0; 4], side: 0.0, alpha, closing: false, fits, need: 0.0, slide });
             self.input.scroll.clear();
         }
     }
@@ -685,7 +715,7 @@ impl Widgets {
             f.slide = None;
         }
         let slide = f.slide;
-        let (old, alpha, closing) = (f.rect, f.alpha, f.closing);
+        let (old, alpha, closing, side_alpha) = (f.main, f.alpha, f.closing, f.side);
         let c = cx.cx(&self.data, &self.items[i].instance);
         let Some(w) = self.inst[i].flyout_width(&c) else {
             self.flyout = None;
@@ -727,13 +757,19 @@ impl Widgets {
             });
             out.moving |= moving;
             out.wake_at(wake);
-            if close {
-                self.close();
+            if let (true, Some(f)) = (close, &mut self.flyout) {
+                f.closing = true;
             }
             h
         };
         let h = (used + 2.0 * FLYOUT_PAD).min(FLYOUT_MAX_H);
-        let placed = place_flyout(anchor, w, h, window.0, below);
+        let mut placed = place_flyout(anchor, w, h, window.0, below);
+        // While it slides over from a neighbour, the second card waits.
+        let side = self.inst[i].side_width(&c).filter(|_| slide.is_none()).map(|sw| {
+            let (main, side) = place_side(placed, sw, window.0, cx.lang.is_rtl());
+            placed = main;
+            side
+        });
         let rise = (1.0 - alpha) * if below { -6.0 } else { 6.0 };
         // The card: its own place, or on its way there from the neighbour's card (ease-out cubic, size morphs too).
         let card = match slide {
@@ -778,11 +814,40 @@ impl Widgets {
         ui::flyout_card(out.painter, cx.theme, card, alpha);
         out.painter.quads.append(&mut sub.quads);
         out.painter.texts.append(&mut sub.texts);
+        if let Some(b) = side {
+            let a = alpha * side_alpha;
+            let b = [b[0], b[1] + rise, b[2], b[3]];
+            ui::flyout_card(out.painter, cx.theme, b, a);
+            let mut sink = Vec::new();
+            let on = input_ok && side_alpha > 0.5;
+            let acts = if on { &mut out.acts } else { &mut sink };
+            let (inst, input) = (&mut self.inst[i], &mut self.input);
+            let (want, want_pics) = (&mut self.want_icons, &mut self.want_pictures);
+            let moving = out.painter.clipped(b, |p| {
+                let mut ui = Ui::new(p, m, input, acts, &c, a);
+                ui.id_base = i as u64 * 1_000_003 + 700_000;
+                ui.enabled = on;
+                ui.open = true;
+                inst.side(&mut ui, [b[0] + FLYOUT_PAD, b[1] + FLYOUT_PAD, b[2] - 2.0 * FLYOUT_PAD, b[3] - 2.0 * FLYOUT_PAD]);
+                want.append(&mut ui.icons);
+                want_pics.append(&mut ui.pictures);
+                ui.moving
+            });
+            out.moving |= moving;
+        }
         if let Some(f) = &mut self.flyout {
-            if f.rect != placed {
+            let target = if side.is_some() { 1.0 } else { 0.0 };
+            f.side = if side.is_some() { f.side + (target - f.side) * (1.0 - (-dt * FLYOUT_IN).exp()) } else { 0.0 };
+            if side.is_some() && f.side < 0.99 {
                 out.moving = true;
             }
-            f.rect = placed;
+            // Both cards take the mouse.
+            let both = side.map_or(placed, |s| [placed[0].min(s[0]), placed[1], placed[2] + SIDE_GAP + s[2], placed[3]]);
+            if f.main != placed || f.rect != both {
+                out.moving = true;
+            }
+            f.main = placed;
+            f.rect = both;
             // A side bar's flyout goes beside the column (ui/fold.rs): the strip's window never has to grow for it.
             (f.fits, f.need) = if cx.settings.side() {
                 (true, 0.0)
@@ -885,6 +950,19 @@ mod tests {
         assert_eq!(span_width(&s, Span::Two), 206.0);
         assert_eq!(span_width(&s, Span::Three), 312.0);
         assert_eq!(card_radius(22.0, &s), 16.0);
+    }
+
+    #[test]
+    fn a_second_card_goes_beside_the_first() {
+        let main = [400.0, 90.0, 300.0, 200.0];
+        assert_eq!(place_side(main, 240.0, 1920.0, false), (main, [708.0, 90.0, 240.0, 200.0]), "at its right, the first stays put");
+        assert_eq!(place_side(main, 240.0, 1920.0, true).1[0], 152.0);
+        // No room at the right end of the bar: at the left.
+        let end = [1600.0, 90.0, 300.0, 200.0];
+        assert_eq!(place_side(end, 240.0, 1920.0, false), (end, [1352.0, 90.0, 240.0, 200.0]));
+        // Nowhere: the first moves over, and they never overlap.
+        let (m, s) = place_side([200.0, 90.0, 300.0, 200.0], 240.0, 600.0, false);
+        assert!(m[0] + m[2] <= s[0] && s[0] + s[2] <= 600.0 - EDGE && m[0] >= EDGE);
     }
 
     #[test]

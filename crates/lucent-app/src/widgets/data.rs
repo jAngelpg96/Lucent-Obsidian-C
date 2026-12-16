@@ -40,6 +40,12 @@ impl Data {
                 }
                 self.put(topic.to_string(), v)
             }
+            // The playlists again, now with their pictures.
+            "spotify:covers" => {
+                let Some(mut web) = self.values.get("spotify:web").cloned().filter(Value::is_object) else { return false };
+                web["playlists"] = v;
+                self.put("spotify:web".into(), web)
+            }
             _ => self.put(topic.to_string(), v),
         }
     }

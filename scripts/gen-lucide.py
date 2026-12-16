@@ -10,7 +10,7 @@ ICONS = [
     "settings-2", "palette", "layout-grid", "puzzle", "calendar-days", "key-round", "plug", "zap", "sliders-horizontal",
     "bug", "trash-2", "ruler", "layers", "languages", "settings", "power", "image-plus", "image", "pin", "pin-off",
     "wifi", "wifi-off", "bluetooth", "lock", "check", "x", "external-link", "app-window", "picture-in-picture-2",
-    "monitor", "move", "music", "info",
+    "monitor", "move", "music", "info", "shuffle", "repeat-1", "sparkles", "refresh-cw", "list-music",
 ]
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT.parent / "node_modules" / "lucide-react" / "dist" / "esm" / "icons"

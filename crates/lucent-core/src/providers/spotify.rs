@@ -28,7 +28,7 @@ const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 pub const REDIRECT: &str = "http://127.0.0.1:43917/callback";
 const PORT: u16 = 43917;
 pub const REFRESH_TOKEN: &str = "spotify_refresh_token";
-const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-read-playback-state user-modify-playback-state";
+const SCOPES: &str = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-read-playback-state user-modify-playback-state user-read-recently-played";
 /// How long the browser has to come back.
 const SIGN_IN: Duration = Duration::from_secs(5 * 60);
 /// Playlists are read again after this long.
@@ -71,6 +71,12 @@ struct Playlist {
     /// Songs can be added: the user's own, or a collaborative one.
     editable: bool,
     snapshot: String,
+    /// Spotify made it (its mixes): its order is part of it.
+    by_spotify: bool,
+    /// How many songs, when Spotify says.
+    songs: Option<u64>,
+    /// The address of its small picture.
+    cover: Option<String>,
 }
 
 /// A playlist's songs at a snapshot.
@@ -321,8 +327,136 @@ fn parse_playlists(page: &Value, me: &str) -> Vec<Playlist> {
             name: str_at(p, "/name"),
             editable: str_at(p, "/owner/id") == me || p.get("collaborative").and_then(Value::as_bool) == Some(true),
             snapshot: str_at(p, "/snapshot_id"),
+            by_spotify: str_at(p, "/owner/id") == "spotify",
+            songs: ["/items/total", "/tracks/total"].iter().find_map(|k| p.pointer(k)?.as_u64()),
+            cover: cover_of(p),
         })
         .collect()
+}
+
+/// Its smallest picture that is not smaller than a row's (the sizes come in any order, or not at all).
+fn cover_of(p: &Value) -> Option<String> {
+    let images = p.get("images")?.as_array()?;
+    let width = |i: &Value| i.get("width").and_then(Value::as_u64).unwrap_or(640);
+    let best = images.iter().filter(|i| width(i) >= 60).min_by_key(|i| width(i)).or(images.first())?;
+    Some(str_at(best, "/url")).filter(|u| u.starts_with("https://"))
+}
+
+// ---------- pictures ----------
+
+fn covers_dir() -> std::path::PathBuf {
+    crate::storage::db::data_dir().join("spotify_covers")
+}
+
+/// Where the picture at `url` is kept.
+fn cover_file(url: &str) -> Option<std::path::PathBuf> {
+    let hash = crate::updater::hex(&crate::updater::sha256(url.as_bytes()).ok()?);
+    Some(covers_dir().join(format!("{}.img", &hash[..24])))
+}
+
+// ---------- order ----------
+
+/// The playlists pinned in the widget, in order (Spotify tells no app which ones are pinned in its own). Part of the
+/// setup that goes to other PCs.
+pub const PINS: &str = "spotify_pins";
+/// When each playlist was last heard: uri -> Unix s.
+const HEARD: &str = "spotify_heard";
+
+type Heard = BTreeMap<String, i64>;
+
+fn stored<T: serde::de::DeserializeOwned + Default>(host: &HostRef, key: &str) -> T {
+    host.db().kv_get(key).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+fn store(host: &HostRef, key: &str, v: Value) {
+    let _ = host.db().kv_set(key, &v.to_string());
+}
+
+/// The last songs played (on any device): when each playlist was last heard.
+fn parse_recent(v: &Value) -> Heard {
+    let mut out = Heard::new();
+    for it in v.get("items").and_then(Value::as_array).into_iter().flatten() {
+        let uri = str_at(it, "/context/uri");
+        let at = chrono::DateTime::parse_from_rfc3339(&str_at(it, "/played_at")).map(|d| d.timestamp()).unwrap_or(0);
+        if uri.starts_with("spotify:playlist:") && at > 0 {
+            let e = out.entry(uri).or_insert(0);
+            *e = at.max(*e);
+        }
+    }
+    out
+}
+
+/// `new` into what is known; true when it changed the order (a playlist that goes on playing writes nothing).
+fn hear(heard: &mut Heard, new: Heard) -> bool {
+    let newest = heard.iter().max_by_key(|(_, t)| **t).map(|(u, _)| u.clone());
+    let mut changed = false;
+    for (uri, at) in new {
+        let was = heard.get(&uri).copied().unwrap_or(0);
+        if at > was && (newest.as_ref() != Some(&uri) || at - was > 600) {
+            heard.insert(uri, at);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn note_heard(host: &HostRef, new: Heard) {
+    let mut heard: Heard = stored(host, HEARD);
+    if hear(&mut heard, new) {
+        store(host, HEARD, json!(heard));
+    }
+}
+
+/// Pinned first, then the last heard first, then as Spotify lists them.
+fn sorted<'a>(lists: &'a [Playlist], pins: &[String], heard: &Heard) -> Vec<(&'a Playlist, bool)> {
+    let mut v: Vec<(&Playlist, Option<usize>)> = lists.iter().map(|p| (p, pins.iter().position(|u| *u == p.uri))).collect();
+    v.sort_by_key(|(p, pin)| (pin.unwrap_or(usize::MAX), std::cmp::Reverse(heard.get(&p.uri).copied().unwrap_or(0))));
+    v.into_iter().map(|(p, pin)| (p, pin.is_some())).collect()
+}
+
+/// Pins the playlist `uri` after the others, or takes its pin off.
+pub fn pin(host: &HostRef, uri: &str, on: bool) {
+    let mut pins: Vec<String> = stored(host, PINS);
+    pins.retain(|u| u != uri);
+    if on {
+        pins.push(uri.to_string());
+    }
+    store(host, PINS, json!(pins));
+}
+
+/// The playlists as the widget lists them, with the pictures already here.
+fn listed(host: &HostRef, lists: &[Playlist]) -> Vec<Value> {
+    let icon = |p: &Playlist| p.cover.as_deref().and_then(cover_file).filter(|f| f.is_file()).map(|f| format!("file:{}", f.display()));
+    sorted(lists, &stored::<Vec<String>>(host, PINS), &stored(host, HEARD)).into_iter().map(|(p, pinned)| json!({ "uri": p.uri, "name": p.name, "icon": icon(p), "pinned": pinned })).collect()
+}
+
+/// Fetches the pictures not here yet, then publishes the list with them (`spotify:covers`); those of playlists that are
+/// gone are deleted. One pass at a time.
+async fn fetch_covers(host: &HostRef) {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_one) = ONE.try_lock() else { return };
+    let Some(lists) = STATE.lock().lists.as_ref().map(|l| l.0.clone()) else { return };
+    let files: Vec<(String, std::path::PathBuf)> = lists.iter().filter_map(|p| Some((p.cover.clone()?, cover_file(p.cover.as_deref()?)?))).collect();
+    let mut new = false;
+    let _ = std::fs::create_dir_all(covers_dir());
+    for (url, file) in files.iter().filter(|(_, f)| !f.is_file()) {
+        let Ok(r) = CLIENT.get(url).send().await else { continue };
+        if !r.status().is_success() || r.content_length().is_some_and(|n| n > 4 << 20) {
+            continue;
+        }
+        if let Ok(bytes) = r.bytes().await {
+            new |= bytes.len() <= 4 << 20 && std::fs::write(file, &bytes).is_ok();
+        }
+    }
+    if !new {
+        return;
+    }
+    for old in std::fs::read_dir(covers_dir()).into_iter().flatten().flatten().map(|e| e.path()) {
+        if !files.iter().any(|(_, f)| *f == old) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    host.emit("spotify:covers", listed(host, &lists).into());
 }
 
 async fn playlists(host: &HostRef) -> R<Vec<Playlist>> {
@@ -340,6 +474,11 @@ async fn playlists(host: &HostRef) -> R<Vec<Playlist>> {
         if v.get("next").is_none_or(Value::is_null) {
             break;
         }
+    }
+    // What was heard on the phone or with Lucent closed. A sign-in from before this was asked for may not read it: the
+    // order then comes from what plays on this PC.
+    if let Ok(v) = get(host, "/me/player/recently-played", &[("limit", "50")]).await {
+        note_heard(host, parse_recent(&v));
     }
     STATE.lock().lists = Some((all.clone(), Instant::now()));
     Ok(all)
@@ -390,6 +529,9 @@ async fn read(host: &HostRef) -> R<Value> {
     let lists = playlists(host).await?;
     let p = get(host, "/me/player", &[]).await?;
     let context = str_at(&p, "/context/uri");
+    if context.starts_with("spotify:playlist:") && p.get("is_playing").and_then(Value::as_bool) == Some(true) {
+        note_heard(host, [(context.clone(), chrono::Utc::now().timestamp())].into());
+    }
     let song: Vec<String> = uris(p.get("item").unwrap_or(&Value::Null)).collect();
     // Local files and podcasts cannot be added by their address.
     let uri = song.first().filter(|u| u.starts_with("spotify:track:")).cloned();
@@ -404,11 +546,12 @@ async fn read(host: &HostRef) -> R<Value> {
         "signedIn": true,
         "shuffle": p.get("shuffle_state"),
         "smart": p.get("smart_shuffle"),
+        "repeat": p.get("repeat_state"),
         "context": context,
         "track": uri.map(|u| json!({ "uri": u, "name": str_at(&p, "/item/name") })),
         "target": to.map(|t| json!({ "id": t.id, "name": t.name })),
         "saved": saved,
-        "playlists": lists.iter().map(|p| json!({ "uri": p.uri, "name": p.name })).collect::<Vec<_>>(),
+        "playlists": listed(host, &lists),
     }))
 }
 
@@ -430,12 +573,16 @@ pub async fn refresh(host: &HostRef, delay: Duration) {
         Err(e) => {
             crate::diagnostics::note("spotify", "warning", &e.text());
             // The lists already read still work; the song is unknown.
-            let lists = STATE.lock().lists.as_ref().map(|l| l.0.iter().map(|p| json!({ "uri": p.uri, "name": p.name })).collect::<Vec<_>>()).unwrap_or_default();
+            let lists = STATE.lock().lists.as_ref()
+                .map(|l| l.0.clone())
+                .map(|l| listed(host, &l))
+                .unwrap_or_default();
             json!({ "signedIn": true, "error": e.text(), "playlists": lists })
         }
     };
     if READS.load(Ordering::SeqCst) == turn {
         host.emit("spotify:web", v);
+        fetch_covers(host).await;
     }
 }
 
@@ -481,19 +628,49 @@ fn pick_device(v: &Value, pc: &str) -> Option<String> {
     all.iter().find(|d| is(d, "/name", pc)).or_else(|| all.iter().find(|d| is(d, "/type", "Computer"))).or_else(|| all.first()).map(|d| str_at(d, "/id"))
 }
 
+/// How a playlist starts: the user's and other people's in a random order from a random song, Spotify's own mixes as
+/// they were made. (shuffled, the first song's place). `dice`: any number.
+fn start(list: Option<&Playlist>, dice: u64) -> (bool, Option<u64>) {
+    match list {
+        Some(p) if !p.by_spotify => (true, p.songs.filter(|n| *n > 1).map(|n| dice % n)),
+        _ => (false, None),
+    }
+}
+
 /// Plays the playlist `uri`: where Spotify plays now, else on this PC, opening the app when it is closed.
 pub async fn play(host: &HostRef, uri: &str) -> R<()> {
-    let body = || Some(json!({ "context_uri": uri }));
+    let list = playlists(host).await.ok().and_then(|l| l.into_iter().find(|p| p.uri == uri));
+    let dice = chrono::Utc::now().timestamp_subsec_nanos() as u64 / 100;
+    let (mix, first) = start(list.as_ref(), dice);
+    let body = || {
+        let mut b = json!({ "context_uri": uri });
+        if let Some(n) = first {
+            b["offset"] = json!({ "position": n });
+        }
+        Some(b)
+    };
+    let mode = if mix { "true" } else { "false" };
+    // Before: the first song is followed by the right one. A player that sleeps refuses it, and gets it after.
+    let set = shuffle(host, mix).await.is_ok();
     match call(host, Method::PUT, "/me/player/play", &[], body()).await {
         Err(Fail::NoDevice) => {}
-        r => return r.map(drop),
+        r => {
+            r?;
+            return if set { Ok(()) } else { shuffle(host, mix).await };
+        }
     }
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     for n in 0..8 {
         if let Some(id) = pick_device(&get(host, "/me/player/devices", &[]).await?, &pc) {
             match call(host, Method::PUT, "/me/player/play", &[("device_id", &id)], body()).await {
                 Err(Fail::NoDevice) => {}
-                r => return r.map(drop),
+                r => {
+                    r?;
+                    // Awake now; the music already plays if this fails.
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let _ = call(host, Method::PUT, "/me/player/shuffle", &[("state", mode), ("device_id", &id)], None).await;
+                    return Ok(());
+                }
             }
         }
         if n == 0 {
@@ -506,6 +683,11 @@ pub async fn play(host: &HostRef, uri: &str) -> R<()> {
 
 pub async fn shuffle(host: &HostRef, on: bool) -> R<()> {
     call(host, Method::PUT, "/me/player/shuffle", &[("state", if on { "true" } else { "false" })], None).await.map(drop)
+}
+
+/// The playing song over and over, or not.
+pub async fn repeat_song(host: &HostRef, on: bool) -> R<()> {
+    call(host, Method::PUT, "/me/player/repeat", &[("state", if on { "track" } else { "off" })], None).await.map(drop)
 }
 
 /// A new random order for what comes next; the song that plays goes on.
@@ -556,6 +738,53 @@ mod tests {
         assert_eq!(target("spotify:playlist:1", &l).map(|p| p.name).as_deref(), Some("Mía"));
         assert_eq!(target("spotify:playlist:2", &l), None, "someone else's: the liked songs");
         assert_eq!(target("spotify:album:9", &l), None);
+    }
+
+    #[test]
+    fn playlists_start_shuffled_but_spotifys_mixes_do_not() {
+        let page = json!({ "items": [
+            { "id": "1", "uri": "u1", "name": "Mía", "owner": { "id": "me" }, "items": { "total": 40 } },
+            { "id": "2", "uri": "u2", "name": "Daily Mix 1", "owner": { "id": "spotify" }, "items": { "total": 50 } },
+            { "id": "3", "uri": "u3", "name": "De otro", "owner": { "id": "x" } },
+        ]});
+        let l = parse_playlists(&page, "me");
+        assert_eq!(start(Some(&l[0]), 1234), (true, Some(34)));
+        assert_eq!(start(Some(&l[1]), 1234), (false, None), "in its own order");
+        assert_eq!(start(Some(&l[2]), 1234), (true, None), "unknown length: Spotify picks");
+        assert_eq!(start(None, 1), (false, None), "an album");
+    }
+
+    #[test]
+    fn pinned_playlists_come_first_then_the_last_heard() {
+        let page = json!({ "items": (1..=5).map(|n| json!({ "id": n.to_string(), "uri": format!("spotify:playlist:{n}"), "name": n.to_string() })).collect::<Vec<_>>() });
+        let lists = parse_playlists(&page, "me");
+        let recent = json!({ "items": [
+            { "played_at": "2026-12-16T10:00:00.123Z", "context": { "uri": "spotify:playlist:3" } },
+            { "played_at": "2026-12-16T09:00:00Z", "context": { "uri": "spotify:playlist:5" } },
+            { "played_at": "2026-12-16T08:00:00Z", "context": { "uri": "spotify:playlist:3" } },
+            { "played_at": "2026-12-16T07:00:00Z", "context": { "uri": "spotify:album:9" } },
+            { "played_at": "2026-12-16T07:00:00Z", "context": null },
+        ]});
+        let mut heard = Heard::new();
+        assert!(hear(&mut heard, parse_recent(&recent)) && heard.len() == 2);
+        let order = |pins: &[&str], heard: &Heard| sorted(&lists, &pins.iter().map(|p| format!("spotify:playlist:{p}")).collect::<Vec<_>>(), heard).iter().map(|(p, pin)| format!("{}{}", p.id, if *pin { "*" } else { "" })).collect::<Vec<_>>().join(" ");
+        assert_eq!(order(&[], &heard), "3 5 1 2 4");
+        assert_eq!(order(&["4", "5"], &heard), "4* 5* 3 1 2");
+        // The one that plays on: nothing to write for a while; another one: at once.
+        let t = heard["spotify:playlist:3"];
+        assert!(!hear(&mut heard, [("spotify:playlist:3".to_string(), t + 60)].into()));
+        assert!(hear(&mut heard, [("spotify:playlist:1".to_string(), t + 61)].into()));
+        assert_eq!(order(&[], &heard), "1 3 5 2 4");
+    }
+
+    #[test]
+    fn the_small_picture_is_the_one_fetched() {
+        let p = |v: Value| cover_of(&json!({ "images": v }));
+        let im = |u: &str, w: Value| json!({ "url": u, "width": w });
+        assert_eq!(p(json!([im("https://a/640", json!(640)), im("https://a/60", json!(60)), im("https://a/300", json!(300))])).as_deref(), Some("https://a/60"));
+        assert_eq!(p(json!([im("https://a/own", Value::Null)])).as_deref(), Some("https://a/own"));
+        assert_eq!((p(json!([])), p(Value::Null), p(json!([im("http://a/x", json!(60))]))), (None, None, None));
+        assert_ne!(cover_file("https://a/1"), cover_file("https://a/2"));
     }
 
     #[test]

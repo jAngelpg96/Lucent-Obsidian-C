@@ -88,9 +88,31 @@ fn target_id(w: &Value) -> Option<String> {
     w.get("target").map(|t| text(t, "id").to_string()).filter(|id| !id.is_empty())
 }
 
-/// `Ui::at` without the borrow.
-fn ui_at(rtl: bool, r: [f32; 4], off: f32, w: f32) -> f32 {
-    if rtl { r[0] + r[2] - off - w } else { r[0] + off }
+const WEB_BUTTON: f32 = 34.0;
+/// A row of them, with room for a name under it.
+const WEB_ROW: f32 = WEB_BUTTON + 20.0;
+const PULSE_S: f32 = 0.9;
+
+/// `line` (with its « {list} ») centred in `b`, the playlist's name in bold and in the accent colour; a long name is cut.
+fn named(ui: &mut Ui, b: [f32; 4], line: &str, list: &str, color: lucent_render::Rgba) {
+    const SIZE: f32 = 11.5;
+    let (before, after) = line.split_once("{list}").unwrap_or((line, ""));
+    let accent = ui.t().accent;
+    // Measured with a mark behind: a space at the end counts for nothing on its own.
+    let dot = ui.measure(".", SIZE, 500);
+    let mut wide = |t: &str| if t.is_empty() { 0.0 } else { ui.measure(&format!(".{t}."), SIZE, 500) - 2.0 * dot };
+    let (wb, wa) = (wide(before), wide(after));
+    let wl = ui.measure(list, SIZE, 700).min((b[2] - 12.0 - wb - wa).max(20.0));
+    let cy = b[1] + b[3] / 2.0;
+    let mut off = (b[2] - wb - wl - wa) / 2.0;
+    for (t, w, weight, c) in [(before, wb, 500, color), (list, wl, 700, accent), (after, wa, 500, color)] {
+        if !t.is_empty() {
+            // Without its spaces, against the name.
+            let lead = if t.starts_with(' ') { w - ui.measure(t.trim(), SIZE, weight) } else { 0.0 };
+            ui.label(t.trim(), SIZE, weight, ui.at(b, off + lead.max(0.0), w + 1.0), w + 1.0, cy, Align::Start, c);
+        }
+        off += w;
+    }
 }
 
 fn now_ms() -> i64 {
@@ -112,12 +134,15 @@ pub(crate) struct Media {
     spotify: bool,
     /// The last lyrics that were this widget's track (`lyrics_key`, lines): the two players share one topic.
     lines: (String, Vec<(i64, String)>),
-    /// The song Spotify's Web API was last asked about, and the flyout shows the playlists in the cover's place.
+    /// The song Spotify's Web API was last asked about, and the playlists show beside the flyout.
     web_for: Option<String>,
     /// When its Web API state was last asked for, and the flyout last drawn.
     web_at: Option<Instant>,
     drawn: Option<Instant>,
     lists: bool,
+    /// A switch pressed a moment ago, its new side, and when; the last reshuffle.
+    flipped: Option<(&'static str, bool, Instant)>,
+    pulsed: Option<Instant>,
     /// A seek the player has not reported back yet: (target ms, when, the report it answered).
     held: Option<(i64, Instant, i64)>,
     last_wheel: Option<Instant>,
@@ -166,53 +191,122 @@ impl Media {
         false
     }
 
-    /// Under the player's buttons: shuffle, a new random order, the playlists, and « add » (or « connect »).
-    fn web_row(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, w: Option<&Value>, m: &Value) -> f32 {
+    /// A switch just pressed shows its new side at once: Spotify's servers take a second to say so.
+    fn switched(&self, ui: &mut Ui, name: &str, real: bool) -> bool {
+        match &self.flipped {
+            Some((n, on, at)) if *n == name && at.elapsed().as_secs_f32() < 3.0 => {
+                ui.wake_in(3.0 - at.elapsed().as_secs_f32());
+                *on
+            }
+            _ => real,
+        }
+    }
+
+    /// A round icon button centred on `x`, its name under it while pointed at. `live`: it answers a click.
+    #[allow(clippy::too_many_arguments)]
+    fn web_button(ui: &mut Ui, r: [f32; 4], x: f32, y: f32, icon: &str, name: &str, on: bool, live: bool) -> bool {
+        let t = ui.cx.theme;
+        let b = [x - WEB_BUTTON / 2.0, y, WEB_BUTTON, WEB_BUTTON];
+        let hover = ui.hovered(b);
+        let fill = if on { with_alpha(t.accent, 0.22) } else if hover && live { t.card_hover } else { t.track };
+        ui.quad(Quad::new(b[0], b[1], b[2], b[3], fill).radius(WEB_BUTTON / 2.0).scaled(if live && ui.held(b) { 0.92 } else { 1.0 }));
+        let ink = if on { t.accent } else if live { t.text } else { t.muted };
+        let s = 17.0;
+        ui.loaded_mask(&crate::ui::icons::lucide_key(icon), [x - s / 2.0, y + (WEB_BUTTON - s) / 2.0, s, s], ink);
+        if hover {
+            let w = ui.measure(name, 11.0, 600);
+            let x0 = (x - w / 2.0).clamp(r[0], (r[0] + r[2] - w).max(r[0]));
+            ui.label(name, 11.0, 600, x0, w.min(r[2]) + 1.0, y + WEB_BUTTON + 9.0, Align::Center, t.text);
+        }
+        live && ui.clicked(b)
+    }
+
+    /// Two rings that open out of the reshuffle button: it did something, though nothing on screen changes.
+    fn pulse(&mut self, ui: &mut Ui, x: f32, y: f32) {
+        let Some(at) = self.pulsed else { return };
+        let t = at.elapsed().as_secs_f32() / PULSE_S;
+        if t >= 1.0 {
+            self.pulsed = None;
+            return;
+        }
+        let accent = ui.t().accent;
+        for late in [0.0, 0.3] {
+            let k = ((t - late) / 0.7).clamp(0.0, 1.0);
+            if k <= 0.0 || k >= 1.0 {
+                continue;
+            }
+            let d = WEB_BUTTON + 22.0 * (1.0 - (1.0 - k).powi(2));
+            ui.quad(Quad::new(x - d / 2.0, y + (WEB_BUTTON - d) / 2.0, d, d, [0.0; 4]).radius(d / 2.0).border(2.0, with_alpha(accent, 0.8 * (1.0 - k))));
+        }
+        ui.moving = true;
+    }
+
+    /// Under the player's buttons: shuffle, smart shuffle (only told: Spotify lets no other app turn it on) and repeat;
+    /// a new random order and the playlists; then the playlist this song is in, or goes to. Or « connect ».
+    fn web_rows(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, w: Option<&Value>, m: &Value) -> f32 {
         let cx = ui.cx;
         let t = cx.theme;
-        let pill = |ui: &mut Ui, b: [f32; 4], label: &str, on: bool| {
-            let fill = if on { t.accent } else if ui.hovered(b) { t.card_hover } else { t.track };
-            ui.quad(Quad::new(b[0], b[1], b[2], b[3], fill).radius(8.0));
-            ui.label(label, 11.5, 600, b[0] + 6.0, b[2] - 12.0, b[1] + b[3] / 2.0, Align::Center, if on { crate::ui::theme::ink_on(t.accent) } else { t.text });
-            ui.clicked(b)
-        };
         let Some(w) = w else {
-            if pill(ui, [r[0], y, r[2], 30.0], cx.t("spotify.connect"), false) {
+            let b = [r[0], y, r[2], 30.0];
+            ui.quad(Quad::new(b[0], b[1], b[2], b[3], if ui.hovered(b) { t.card_hover } else { t.track }).radius(8.0));
+            ui.label(cx.t("spotify.connect"), 11.5, 600, b[0] + 6.0, b[2] - 12.0, b[1] + 15.0, Align::Center, t.text);
+            if ui.clicked(b) {
                 // No app of the user's yet: nothing to sign in to.
                 let ready = !cx.settings.providers.spotify_client_id.trim().is_empty();
                 ui.act(if ready { Act::SignIn("spotify") } else { Act::OpenSetting("spotify".into()) });
             }
             return 30.0;
         };
-        let third = (r[2] - 12.0) / 3.0;
-        let at = |k: f32| [ui_at(cx.rtl, r, k * (third + 6.0), third), y, third, 30.0];
-        let on = flag(w, "shuffle");
-        if pill(ui, at(0.0), cx.t("spotify.shuffle"), on) {
-            ui.act(Act::SpotifyWeb(SpotifyOp::Shuffle(!on)));
+        let mid = r[0] + r[2] / 2.0;
+        let shuffle = self.switched(ui, "shuffle", flag(w, "shuffle"));
+        let repeat = self.switched(ui, "repeat", text(w, "repeat") == "track");
+        let smart = flag(w, "smart");
+        let mut flip = |ui: &mut Ui, name: &'static str, on: bool, op: SpotifyOp| {
+            self.flipped = Some((name, on, Instant::now()));
+            ui.act(Act::SpotifyWeb(op));
+        };
+        if Self::web_button(ui, r, mid - 60.0, y, "shuffle", cx.t("spotify.shuffle"), shuffle, true) {
+            flip(ui, "shuffle", !shuffle, SpotifyOp::Shuffle(!shuffle));
         }
-        if pill(ui, at(1.0), cx.t("spotify.reshuffle"), false) {
+        Self::web_button(ui, r, mid, y, "sparkles", cx.t(if smart { "spotify.smart" } else { "spotify.smartOff" }), smart, false);
+        if Self::web_button(ui, r, mid + 60.0, y, "repeat-1", cx.t("spotify.repeat"), repeat, true) {
+            flip(ui, "repeat", !repeat, SpotifyOp::Repeat(!repeat));
+        }
+        let y2 = y + WEB_ROW;
+        self.pulse(ui, mid - 30.0, y2);
+        let lit = self.pulsed.is_some();
+        if Self::web_button(ui, r, mid - 30.0, y2, "refresh-cw", cx.t("spotify.reshuffle"), lit, true) {
+            self.pulsed = Some(Instant::now());
+            ui.moving = true;
             ui.act(Act::SpotifyWeb(SpotifyOp::Reshuffle));
         }
-        if pill(ui, at(2.0), cx.t("spotify.playlists"), self.lists) {
+        if Self::web_button(ui, r, mid + 30.0, y2, "list-music", cx.t("spotify.playlists"), self.lists, true) {
             self.lists = !self.lists;
         }
-        let Some(song) = addable(w, m) else { return 30.0 };
+        let end = y2 + WEB_ROW;
+        // The place of this line stays while Spotify's servers catch up with the song: the card must not jump.
+        let Some(song) = addable(w, m) else { return end + 30.0 - y };
         let list = match w.get("target").map_or("", |t| text(t, "name")) {
             "" => cx.t("spotify.liked"),
             n => n,
         };
-        let b = [r[0], y + 36.0, r[2], 30.0];
+        let b = [r[0], end, r[2], 30.0];
         if flag(w, "saved") {
-            ui.label(&lucent_core::i18n::ui_fill(cx.lang, "spotify.inList", &[("list", list)]), 11.5, 500, b[0], b[2], b[1] + 15.0, Align::Center, t.muted);
-        } else if pill(ui, b, &lucent_core::i18n::ui_fill(cx.lang, "spotify.addTo", &[("list", list)]), false) {
+            named(ui, b, cx.t("spotify.inList"), list, t.muted);
+            return end + 30.0 - y;
+        }
+        ui.quad(Quad::new(b[0], b[1], b[2], b[3], if ui.hovered(b) { t.card_hover } else { t.track }).radius(8.0));
+        named(ui, b, cx.t("spotify.addTo"), list, t.text);
+        if ui.clicked(b) {
             ui.act(Act::SpotifyWeb(SpotifyOp::Add(song, target_id(w))));
         }
-        66.0
+        end + 30.0 - y
     }
 
-    /// The playlists, in the cover's square `r`: a click plays one.
+    /// The playlists with their pictures, scrolled in `r`: a click plays one.
     fn web_lists(&mut self, ui: &mut Ui, r: [f32; 4], w: &Value) {
-        const ROW: f32 = 34.0;
+        const ROW: f32 = 44.0;
+        const PIC: f32 = 32.0;
         let cx = ui.cx;
         let t = cx.theme;
         let lists = w.get("playlists").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -221,24 +315,44 @@ impl Media {
             return;
         }
         let playing = text(w, "context");
+        let mut pin = None;
         let picked = ui.scroll(0x59, r, lists.len() as f32 * ROW, |ui, off| {
             let mut picked = None;
             for (i, p) in lists.iter().enumerate() {
-                let b = [r[0], r[1] + i as f32 * ROW - off, r[2], ROW];
+                let b = [r[0], r[1] + i as f32 * ROW - off, r[2] - 6.0, ROW];
                 if b[1] + ROW < r[1] || b[1] > r[1] + r[3] {
                     continue;
                 }
                 let now = !playing.is_empty() && text(p, "uri") == playing;
-                if ui.hovered(b) {
-                    ui.quad(Quad::new(b[0], b[1], b[2], b[3], t.track).radius(8.0));
+                let hover = ui.hovered(b);
+                if hover {
+                    ui.quad(Quad::new(b[0], b[1] + 1.0, b[2], b[3] - 2.0, t.card_hover).radius(10.0));
                 }
-                ui.label(text(p, "name"), 12.5, if now { 700 } else { 500 }, b[0] + 12.0, b[2] - 24.0, b[1] + ROW / 2.0, Align::Start, if now { t.accent } else { t.text });
+                let pic = [ui.at(b, 6.0, PIC), b[1] + (ROW - PIC) / 2.0, PIC, PIC];
+                let icon = text(p, "icon");
+                if icon.is_empty() || !ui.loaded_icon(icon, pic) {
+                    ui.quad(Quad::new(pic[0], pic[1], PIC, PIC, t.track).radius(6.0));
+                    ui.music_note(pic, t.muted);
+                }
+                let pinned = flag(p, "pinned");
+                let mark = [ui.at(b, b[2] - 30.0, 24.0), b[1] + (ROW - 24.0) / 2.0, 24.0, 24.0];
+                let on_mark = hover && ui.hovered(mark);
+                if pinned || hover {
+                    let c = if on_mark { t.text } else if pinned { t.accent } else { t.muted };
+                    ui.loaded_mask(&crate::ui::icons::lucide_key(if pinned && on_mark { "pin-off" } else { "pin" }), [mark[0] + 5.0, mark[1] + 5.0, 14.0, 14.0], c);
+                }
+                let (x, tw) = (PIC + 16.0, b[2] - PIC - 24.0 - if pinned || hover { 26.0 } else { 0.0 });
+                ui.label(text(p, "name"), 12.5, if now { 700 } else { 500 }, ui.at(b, x, tw), tw, b[1] + ROW / 2.0, Align::Start, if now { t.accent } else { t.text });
                 if ui.clicked(b) {
-                    picked = Some(text(p, "uri").to_string());
+                    let uri = text(p, "uri").to_string();
+                    if on_mark { pin = Some((uri, !pinned)) } else { picked = Some(uri) }
                 }
             }
             picked
         });
+        if let Some((uri, on)) = pin {
+            ui.act(Act::SpotifyWeb(SpotifyOp::Pin(uri, on)));
+        }
         if let Some(uri) = picked {
             ui.act(Act::SpotifyWeb(SpotifyOp::Play(uri)));
             self.lists = false;
@@ -616,6 +730,21 @@ impl DockWidget for Media {
         Some(280.0)
     }
 
+    /// The playlists: asked for, or because nothing plays yet.
+    fn side_width(&self, cx: &Cx) -> Option<f32> {
+        let signed_in = self.spotify && flag(cx.data.get("spotify:web"), "signedIn");
+        (signed_in && (self.lists || text(cx.data.get(self.topic()), "title").is_empty())).then_some(260.0)
+    }
+
+    fn side(&mut self, ui: &mut Ui, r: [f32; 4]) {
+        let w = ui.cx.data.get("spotify:web");
+        self.web_lists(ui, r, w);
+    }
+
+    fn opened(&mut self, _acts: &mut Vec<Act>) {
+        self.lists = false;
+    }
+
     fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
         let cx = ui.cx;
         let m = cx.data.get(self.topic());
@@ -631,8 +760,8 @@ impl DockWidget for Media {
             ui.act(Act::SpotifyWeb(SpotifyOp::Read(false)));
         }
         self.drawn = Some(Instant::now());
-        // Nothing plays: the playlists, rather than an empty cover.
-        let lists = web.filter(|_| self.lists || text(m, "title").is_empty());
+        // On a desktop card there is no second one: the playlists take the cover's place.
+        let lists = web.filter(|_| self.lists && !ui.open);
         // « Ambiance Musique »: the cover's own colour glows under it.
         // (that colour is the main player's: not under another cover)
         let same_cover = !self.spotify || text(m, "thumbnail") == text(cx.data.get("media:state"), "thumbnail");
@@ -686,8 +815,8 @@ impl DockWidget for Media {
         }
         y += 44.0;
         if self.spotify {
-            y += 10.0;
-            y += self.web_row(ui, r, y, web, m);
+            y += 12.0;
+            y += self.web_rows(ui, r, y, web, m);
         }
         if flag(m, "isLiner") {
             y += 12.0;
