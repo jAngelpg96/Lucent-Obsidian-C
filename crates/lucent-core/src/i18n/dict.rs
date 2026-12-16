@@ -129,6 +129,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("spotify.smart", "Smart shuffle is on", "L'aléatoire intelligent est activé"),
     ("spotify.smartOff", "Smart shuffle: turn it on in Spotify", "Aléatoire intelligent : à activer dans Spotify"),
     ("spotify.repeat", "Repeat this song", "Répéter ce titre"),
+    ("spotify.repeatList", "Repeat the list", "Répéter la liste"),
     ("setup.title", "Copy your setup", "Copier votre configuration"),
     ("setup.hint", "Everything in one file for another PC: settings, widgets and their order, pinned apps, folders and pictures. Accounts and keys stay on this PC. Loading a file restarts Lucent", "Tout dans un fichier pour un autre PC : réglages, widgets et leur ordre, applis épinglées, dossiers et images. Les comptes et les clés restent sur ce PC. Charger un fichier redémarre Lucent"),
     ("setup.save", "Save to a file…", "Enregistrer dans un fichier…"),

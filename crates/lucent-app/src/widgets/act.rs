@@ -487,6 +487,8 @@ pub enum SpotifyOp {
     Shuffle(bool),
     Reshuffle,
     Repeat(bool),
+    /// Repeat the whole list (Spotify's « context » mode).
+    RepeatList(bool),
     /// A playlist's pin in the widget's list.
     Pin(String, bool),
     SignOut,
@@ -503,6 +505,7 @@ fn spotify_web(host: &HostRef, rt: &tokio::runtime::Handle, op: SpotifyOp) {
             SpotifyOp::Shuffle(on) => (spotify::shuffle(&host, *on).await, 500),
             SpotifyOp::Reshuffle => (spotify::reshuffle(&host).await, 500),
             SpotifyOp::Repeat(on) => (spotify::repeat_song(&host, *on).await, 500),
+            SpotifyOp::RepeatList(on) => (spotify::repeat_list(&host, *on).await, 500),
             SpotifyOp::Pin(uri, on) => {
                 spotify::pin(&host, uri, *on);
                 (Ok(()), 0)

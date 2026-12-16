@@ -690,6 +690,11 @@ pub async fn repeat_song(host: &HostRef, on: bool) -> R<()> {
     call(host, Method::PUT, "/me/player/repeat", &[("state", if on { "track" } else { "off" })], None).await.map(drop)
 }
 
+/// The whole list (playlist, album) again once it ends, or not. Spotify keeps one repeat mode: this one replaces the song's.
+pub async fn repeat_list(host: &HostRef, on: bool) -> R<()> {
+    call(host, Method::PUT, "/me/player/repeat", &[("state", if on { "context" } else { "off" })], None).await.map(drop)
+}
+
 /// A new random order for what comes next; the song that plays goes on.
 pub async fn reshuffle(host: &HostRef) -> R<()> {
     shuffle(host, false).await?;

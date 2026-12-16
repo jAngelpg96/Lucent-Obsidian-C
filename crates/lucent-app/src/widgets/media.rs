@@ -241,7 +241,7 @@ impl Media {
         ui.moving = true;
     }
 
-    /// Under the player's buttons: shuffle, smart shuffle (only told: Spotify lets no other app turn it on) and repeat;
+    /// Under the player's buttons: shuffle, repeat the list and repeat the song;
     /// a new random order and the playlists; then the playlist this song is in, or goes to. Or « connect ».
     fn web_rows(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, w: Option<&Value>, m: &Value) -> f32 {
         let cx = ui.cx;
@@ -259,8 +259,13 @@ impl Media {
         };
         let mid = r[0] + r[2] / 2.0;
         let shuffle = self.switched(ui, "shuffle", flag(w, "shuffle"));
-        let repeat = self.switched(ui, "repeat", text(w, "repeat") == "track");
-        let smart = flag(w, "smart");
+        // Spotify keeps one repeat mode (off, the list, the song): the button just pressed decides both until it says so.
+        let mode = match self.flipped {
+            Some((name @ ("repeat" | "repeatList"), _, _)) if self.switched(ui, name, false) => if name == "repeat" { "track" } else { "context" },
+            Some(("repeat" | "repeatList", _, at)) if at.elapsed().as_secs_f32() < 3.0 => "off",
+            _ => text(w, "repeat"),
+        };
+        let (list, song) = (mode == "context", mode == "track");
         let mut flip = |ui: &mut Ui, name: &'static str, on: bool, op: SpotifyOp| {
             self.flipped = Some((name, on, Instant::now()));
             ui.act(Act::SpotifyWeb(op));
@@ -268,9 +273,11 @@ impl Media {
         if Self::web_button(ui, r, mid - 60.0, y, "shuffle", cx.t("spotify.shuffle"), shuffle, true) {
             flip(ui, "shuffle", !shuffle, SpotifyOp::Shuffle(!shuffle));
         }
-        Self::web_button(ui, r, mid, y, "sparkles", cx.t(if smart { "spotify.smart" } else { "spotify.smartOff" }), smart, false);
-        if Self::web_button(ui, r, mid + 60.0, y, "repeat-1", cx.t("spotify.repeat"), repeat, true) {
-            flip(ui, "repeat", !repeat, SpotifyOp::Repeat(!repeat));
+        if Self::web_button(ui, r, mid, y, "repeat", cx.t("spotify.repeatList"), list, true) {
+            flip(ui, "repeatList", !list, SpotifyOp::RepeatList(!list));
+        }
+        if Self::web_button(ui, r, mid + 60.0, y, "repeat-1", cx.t("spotify.repeat"), song, true) {
+            flip(ui, "repeat", !song, SpotifyOp::Repeat(!song));
         }
         let y2 = y + WEB_ROW;
         self.pulse(ui, mid - 30.0, y2);
