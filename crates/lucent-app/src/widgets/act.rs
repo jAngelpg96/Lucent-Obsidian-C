@@ -216,6 +216,11 @@ pub enum Act {
     UpdateNow,
     /// Settings › About: Windows' Save dialog over Settings (its HWND), then the sanitized diagnostics written there.
     DiagExport(isize, &'static str),
+    /// The whole setup saved to a file, loaded from one (the window that owns the dialog, the language), or the one
+    /// before the last load put back.
+    SetupSave(isize, &'static str),
+    SetupLoad(isize, &'static str),
+    SetupUndo(&'static str),
 }
 
 fn value<T: Serialize>(v: &T) -> Value {
@@ -983,6 +988,18 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
             let host = host.clone();
             let lang = lucent_core::i18n::Lang::parse(lang);
             slow("diagnostics", move || report("diagnostics export", crate::diag::export(&host, owner, lang)));
+        }
+        Act::SetupSave(owner, lang) => {
+            let (host, lang) = (host.clone(), lucent_core::i18n::Lang::parse(lang));
+            slow("setup-save", move || report("setup", crate::setup::save(&host, owner, lang)));
+        }
+        Act::SetupLoad(owner, lang) => {
+            let (host, lang) = (host.clone(), lucent_core::i18n::Lang::parse(lang));
+            slow("setup-load", move || report("setup", crate::setup::load(&host, owner, lang)));
+        }
+        Act::SetupUndo(lang) => {
+            let (host, lang) = (host.clone(), lucent_core::i18n::Lang::parse(lang));
+            slow("setup-undo", move || report("setup", crate::setup::undo(&host, lang)));
         }
         Act::Dnd(on) => edit_settings(host, |s| s.do_not_disturb = on),
         Act::Flag(name, on) => edit_settings(host, |s| match name {

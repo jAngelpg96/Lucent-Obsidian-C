@@ -265,6 +265,18 @@ pub fn desktop_folder() -> Option<PathBuf> {
     known_folder(&FOLDERID_Desktop)
 }
 
+/// The user's folders that may live anywhere (OneDrive, another drive), by name.
+pub fn user_folders() -> Vec<(&'static str, PathBuf)> {
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
+    [
+        ("desktop", &FOLDERID_Desktop), ("publicdesktop", &FOLDERID_PublicDesktop), ("documents", &FOLDERID_Documents), ("downloads", &FOLDERID_Downloads),
+        ("pictures", &FOLDERID_Pictures), ("music", &FOLDERID_Music), ("videos", &FOLDERID_Videos),
+    ]
+    .into_iter()
+    .filter_map(|(name, id)| Some((name, known_folder(id)?)))
+    .collect()
+}
+
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p: PWSTR = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;

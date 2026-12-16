@@ -290,6 +290,37 @@ impl Db {
         tx.commit()
     }
 
+    pub fn kv_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        self.pairs("SELECT key, value FROM kv")
+    }
+
+    pub fn notes_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        self.pairs("SELECT note_id, content FROM notes")
+    }
+
+    fn pairs(&self, sql: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// A loaded setup (`setup_file`), whole or not at all: `kv` and `notes` written, the kv keys `gone` removed.
+    pub(crate) fn replace_setup(&self, kv: &[(&str, &str)], gone: &[String], notes: &[(&str, &str)]) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for key in gone {
+            tx.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
+        }
+        for (key, value) in kv {
+            Self::write_kv(&tx, key, value)?;
+        }
+        for (id, content) in notes {
+            Self::write_note(&tx, id, content)?;
+        }
+        tx.commit()
+    }
+
     fn write_kv(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<usize> {
         conn.execute(
             "INSERT INTO kv(key, value, updated_at) VALUES (?1, ?2, ?3)
@@ -310,13 +341,16 @@ impl Db {
     }
 
     pub fn save_note(&self, note_id: &str, content: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock();
+        Self::write_note(&self.conn.lock(), note_id, content)?;
+        Ok(())
+    }
+
+    fn write_note(conn: &Connection, note_id: &str, content: &str) -> rusqlite::Result<usize> {
         conn.execute(
             "INSERT INTO notes(note_id, content, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(note_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at",
             params![note_id, content, now_ts()],
-        )?;
-        Ok(())
+        )
     }
 
     // ---------- todos ----------

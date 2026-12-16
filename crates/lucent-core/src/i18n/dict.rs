@@ -96,6 +96,15 @@ type Dict = HashMap<&'static str, &'static str>;
 /// Strings only the native dock has (no WebView page shows them yet): `(key, English, French)`. A webview dictionary
 /// that has the key wins; the other languages are in `i18n/native.txt`.
 pub const NATIVE: &[(&str, &str, &str)] = &[
+    ("setup.title", "Copy your setup", "Copier votre configuration"),
+    ("setup.hint", "Everything in one file for another PC: settings, widgets and their order, pinned apps, folders and pictures. Accounts and keys stay on this PC. Loading a file restarts Lucent", "Tout dans un fichier pour un autre PC : réglages, widgets et leur ordre, applis épinglées, dossiers et images. Les comptes et les clés restent sur ce PC. Charger un fichier redémarre Lucent"),
+    ("setup.save", "Save to a file…", "Enregistrer dans un fichier…"),
+    ("setup.load", "Load a file…", "Charger un fichier…"),
+    ("setup.undo", "Back to the previous setup", "Revenir à la configuration précédente"),
+    ("setup.saved", "Setup saved", "Configuration enregistrée"),
+    ("setup.loaded", "Setup loaded", "Configuration chargée"),
+    ("setup.missing", "Not on this PC, left out: {apps}", "Absents de ce PC, laissés de côté : {apps}"),
+    ("setup.invalid", "This is not a Lucent setup file", "Ce n'est pas un fichier de configuration Lucent"),
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),

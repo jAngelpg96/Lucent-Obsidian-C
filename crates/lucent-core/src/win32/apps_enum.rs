@@ -192,6 +192,13 @@ pub fn target_exe(target: &str) -> Option<String> {
     .flatten()
 }
 
+/// This PC has the app behind `shell:AppsFolder\<id>` (Store apps included).
+pub fn in_apps_folder(target: &str) -> bool {
+    use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
+    let target = wide(target);
+    with_com(move || unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(target.as_ptr()), None).is_ok() }).unwrap_or(false)
+}
+
 struct PinnedShortcut {
     path: String,
     name: String,

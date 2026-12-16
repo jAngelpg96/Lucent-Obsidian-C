@@ -61,6 +61,15 @@ pub fn save(ext: &str, bytes: &[u8], replace: Option<&str>) -> Result<String, St
     Ok(name)
 }
 
+/// A picture brought by a setup file, under the name that setup uses.
+pub fn put(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    if !valid_name(name) || bytes.len() > MAX_BYTES || !matches_magic(ext, bytes) {
+        return Err("this file is not a valid image".into());
+    }
+    std::fs::create_dir_all(dir()).and_then(|()| std::fs::write(dir().join(name), bytes)).map_err(|e| e.to_string())
+}
+
 pub fn delete(name: &str) {
     if valid_name(name) {
         let _ = std::fs::remove_file(dir().join(name));

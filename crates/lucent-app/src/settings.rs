@@ -299,6 +299,8 @@ enum Custom {
     Prayer,
     Update,
     Diagnostics,
+    /// The whole setup to and from a file.
+    Setup,
     Launcher,
     /// « All bars · Screen 1 · Screen 2 »: which bar Appearance edits.
     Screens,
@@ -1336,6 +1338,8 @@ fn build() -> Table {
     b.sec(K("settings.testing"), None);
     b.row(K("settings.simulation"), Some("settings.simulationHint"), toggle!(simulation));
     b.row(K("settings.dnd"), Some("settings.dndHint"), toggle!(do_not_disturb));
+    b.sec(K("setup.title"), Some("setup.hint"));
+    b.row(Label::None, None, Ctl::Custom(Custom::Setup));
     b.sec(K("settings.data"), None);
     b.row(K("settings.pollMinutes"), None, Ctl::Text(number!("5", 1, 120, u32, providers.poll_minutes)));
     b.row(K("settings.storage"), Some("settings.storageHint"), Ctl::Info(|_| data_dir(), Some((K("report.open"), Cmd::DataFolder))));
@@ -2137,6 +2141,8 @@ impl State {
                 let notes = update_notes(v).len() as f32;
                 46.0 + if notes > 0.0 { notes * 18.0 + 6.0 } else { 0.0 } + if text(v, "state") == "downloading" { 14.0 } else { 0.0 }
             }
+            // Up to three pills: two lines in the languages with long words.
+            Custom::Setup => 2.0 * PILL_H + 6.0,
             Custom::Diagnostics => crate::diag::summary(s, c.lang).len() as f32 * 22.0 + 10.0 + PILL_H,
             Custom::Screens => if s.bars_per_screen && self.screens > 1 { PILL_H } else { 0.0 },
             Custom::Weather | Custom::Prayer => {
@@ -2697,6 +2703,18 @@ impl State {
                 items.extend((1..=self.screens).map(|n| (format!("{} {n}", screens_text(lang, 3)), None, self.target == n)));
                 if let Some(i) = pills(ui, [r[0], r[1], r[2], PILL_H], &items, false) {
                     p.cmds.push(Do::Target(i));
+                }
+            }
+            Custom::Setup => {
+                let mut items = vec![(tr(lang, "setup.save").to_string(), None, true), (tr(lang, "setup.load").to_string(), None, false)];
+                if lucent_core::storage::setup_file::backup_path().is_file() {
+                    items.push((tr(lang, "setup.undo").to_string(), None, false));
+                }
+                match pills(ui, [r[0], r[1], r[2], PILL_H], &items, false) {
+                    Some(0) => p.acts.push(Act::SetupSave(self.hwnd, lang.code())),
+                    Some(1) => p.acts.push(Act::SetupLoad(self.hwnd, lang.code())),
+                    Some(_) => p.acts.push(Act::SetupUndo(lang.code())),
+                    None => {}
                 }
             }
             Custom::Diagnostics => {

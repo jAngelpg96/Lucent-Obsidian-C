@@ -46,6 +46,7 @@ mod overlay;
 mod panel;
 mod picker;
 mod settings;
+mod setup;
 mod wizard;
 mod shell;
 mod switcher;
@@ -4321,6 +4322,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // A setup loaded from a file goes in before anything reads the old one.
+    let loaded = lucent_core::storage::setup_file::apply_pending(&db);
     apps_enum::load_pins(&db);
     let mut settings = Settings::load(&db);
     repair_store_pins(&db, &mut settings);
@@ -4375,6 +4378,9 @@ fn main() {
         let _ = keys.lock().send_event(UserEvent::AltTab(key, switcher::opening(key), at));
     });
     let sink: Sink = Arc::new(ProxySink(Mutex::new(proxy.clone())));
+    if let Some(missing) = loaded {
+        setup::announce(&sink, lang, missing);
+    }
     let host: HostRef = Arc::new(SimpleHost { db, settings: parking_lot::RwLock::new(settings.clone()), sink: sink.clone() });
     // The HTTPS providers and their refreshes run on one current-thread runtime, driven by its own thread.
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
