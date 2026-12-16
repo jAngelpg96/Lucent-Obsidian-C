@@ -6,6 +6,13 @@ $exe = "$env:LOCALAPPDATA\Lucent Obsidian\lucent-obsidian.exe"
 $data = "$env:APPDATA\lucent-obsidian"
 # The bar itself, not its guardian copy.
 function Bar { Get-CimInstance Win32_Process -Filter "Name='lucent-obsidian.exe'" | Where-Object { $_.CommandLine -notmatch "--lucent-|--winkey" } | Select-Object -First 1 }
+if (-not (Test-Path $exe)) {
+    $setup = (Get-ChildItem setup -Filter "*-setup.exe" | Select-Object -First 1).FullName
+    # Not -Wait: it would also wait for Lucent itself, which the installer starts.
+    $p = Start-Process $setup "/S /RELAUNCH" -PassThru
+    if (-not $p.WaitForExit(180000)) { throw "the installer does not end" }
+}
+for ($i = 0; $i -lt 15 -and -not (Bar); $i++) { Start-Sleep 1 }
 if (-not (Bar)) { Start-Process $exe }
 for ($i = 0; $i -lt 30 -and -not (Bar); $i++) { Start-Sleep 1 }
 Start-Sleep 10
