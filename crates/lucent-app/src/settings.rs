@@ -303,6 +303,8 @@ enum Custom {
     Diagnostics,
     /// The whole setup to and from a file.
     Setup,
+    /// The setup shared with the other PCs.
+    Sync,
     Launcher,
     /// « All bars · Screen 1 · Screen 2 »: which bar Appearance edits.
     Screens,
@@ -1350,6 +1352,8 @@ fn build() -> Table {
     b.row(K("settings.dnd"), Some("settings.dndHint"), toggle!(do_not_disturb));
     b.sec(K("setup.title"), Some("setup.hint"));
     b.row(Label::None, None, Ctl::Custom(Custom::Setup));
+    b.sec(K("setup.sync"), Some("setup.syncHint"));
+    b.row(Label::None, None, Ctl::Custom(Custom::Sync));
     b.sec(K("settings.data"), None);
     b.row(K("settings.pollMinutes"), None, Ctl::Text(number!("5", 1, 120, u32, providers.poll_minutes)));
     b.row(K("settings.storage"), Some("settings.storageHint"), Ctl::Info(|_| data_dir(), Some((K("report.open"), Cmd::DataFolder))));
@@ -2153,6 +2157,7 @@ impl State {
             }
             // Up to three pills: two lines in the languages with long words.
             Custom::Setup => 2.0 * PILL_H + 6.0,
+            Custom::Sync => 2.0 * PILL_H + 28.0,
             Custom::Diagnostics => crate::diag::summary(s, c.lang).len() as f32 * 22.0 + 10.0 + PILL_H,
             Custom::Screens => if s.bars_per_screen && self.screens > 1 { PILL_H } else { 0.0 },
             Custom::Weather | Custom::Prayer => {
@@ -2728,6 +2733,18 @@ impl State {
                     Some(_) => p.acts.push(Act::SetupUndo(lang.code())),
                     None => {}
                 }
+            }
+            Custom::Sync => {
+                use lucent_core::storage::setup_sync::Mode;
+                let modes = [(Mode::Off, "setup.syncOff"), (Mode::Main, "setup.syncMain"), (Mode::Other, "setup.syncOther")];
+                let now = crate::setup::sync_mode();
+                let items: Vec<(String, Option<Rgba>, bool)> = modes.iter().map(|(m, k)| (tr(lang, k).to_string(), None, *m == now)).collect();
+                if let Some(i) = pills(ui, [r[0], r[1], r[2], PILL_H], &items, false) {
+                    if modes[i].0 != now {
+                        p.acts.push(Act::SetupSync(modes[i].0));
+                    }
+                }
+                ui.label(&crate::setup::sync_line(lang), 12.0, 400, r[0], r[2], r[1] + r[3] - 10.0, Align::Start, t.muted);
             }
             Custom::Diagnostics => {
                 let rows = crate::diag::summary(s, lang);

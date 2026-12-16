@@ -28,41 +28,60 @@ const KEYS: [&str; 11] = [
 ];
 /// Same, by the start of the key: a screen's own widgets, a pinned folder's order.
 const PREFIXES: [&str; 2] = ["layout:", "folder_sort:"];
-/// Settings about the machine, not the taste: this PC's stay.
-const LOCAL_SETTINGS: [&str; 3] = ["gpuPreference", "ecoMode", "adminKeys"];
+/// Settings about the machine, or about now, not the taste: this PC's stay.
+pub(super) const LOCAL_SETTINGS: [&str; 5] = ["gpuPreference", "ecoMode", "adminKeys", "doNotDisturb", "captureVisible"];
 /// Largest file read (its pictures are capped one by one).
 const MAX_FILE: u64 = 400 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SetupFile {
-    kind: String,
-    format: u32,
+    pub(super) kind: String,
+    pub(super) format: u32,
     #[serde(default)]
-    version: String,
+    pub(super) version: String,
+    /// One per write of the shared file, so that each PC knows what it has already taken (`setup_sync`).
+    #[serde(default)]
+    pub(super) revision: String,
     /// Where the folders of that PC are, by name.
     #[serde(default)]
-    folders: BTreeMap<String, String>,
-    kv: BTreeMap<String, String>,
+    pub(super) folders: BTreeMap<String, String>,
+    pub(super) kv: BTreeMap<String, String>,
     #[serde(default)]
-    notes: BTreeMap<String, String>,
+    pub(super) notes: BTreeMap<String, String>,
     #[serde(default)]
-    images: BTreeMap<String, String>,
+    pub(super) images: BTreeMap<String, String>,
 }
 
 /// What a load writes at the next start.
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Pending {
-    kv: BTreeMap<String, String>,
-    notes: BTreeMap<String, String>,
-    missing: Vec<String>,
+pub(super) struct Pending {
+    pub(super) kv: BTreeMap<String, String>,
+    pub(super) notes: BTreeMap<String, String>,
+    pub(super) missing: Vec<String>,
+    /// Written by the sync: nothing to announce.
+    #[serde(default)]
+    quiet: bool,
 }
 
-fn is_setup_key(key: &str) -> bool {
+/// What a loaded setup was before this PC's own apps and screens went in: what another PC gets back (`setup_sync`), so
+/// that an app missing here is not lost there.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Origin {
+    /// As written here, and as it was (its paths already this PC's).
+    pub(super) kv: BTreeMap<String, (String, String)>,
+    pub(super) notes: BTreeMap<String, (String, String)>,
+    /// An app found elsewhere on this PC, in lower case -> where the setup had it.
+    pub(super) moved: BTreeMap<String, String>,
+    /// The targets not on this PC, in lower case.
+    pub(super) gone: Vec<String>,
+}
+
+pub(super) fn is_setup_key(key: &str) -> bool {
     KEYS.contains(&key) || PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
 /// A widget's own setup (a folder's apps, a picture frame, the Start menu's folders), not a text the user wrote.
-fn is_setup_note(id: &str) -> bool {
+pub(super) fn is_setup_note(id: &str) -> bool {
     id.starts_with("folder:") || id.starts_with("media-frame:") || super::profiles::NOTE_KEYS.contains(&id)
 }
 
@@ -76,7 +95,7 @@ const PENDING: &str = "setup-pending.json";
 // ---------- paths ----------
 
 /// This PC's folders, by the names a file uses.
-fn folders() -> BTreeMap<String, String> {
+pub(super) fn folders() -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = app_search::user_folders().into_iter().map(|(k, p)| (k.to_string(), p.to_string_lossy().into_owned())).collect();
     for (name, var) in [
         ("user", "USERPROFILE"), ("onedrive", "OneDrive"), ("appdata", "APPDATA"), ("localappdata", "LOCALAPPDATA"), ("programdata", "ProgramData"), ("public", "PUBLIC"),
@@ -112,7 +131,7 @@ impl Roots {
 }
 
 /// Every string of `v` (object keys, and the JSON kept inside strings, included) through `f`.
-fn map_strings(v: &mut Value, f: &dyn Fn(&str) -> Option<String>) {
+pub(super) fn map_strings(v: &mut Value, f: &dyn Fn(&str) -> Option<String>) {
     match v {
         Value::String(s) => {
             if let Some(new) = map_text(s, f) {
@@ -131,7 +150,7 @@ fn map_strings(v: &mut Value, f: &dyn Fn(&str) -> Option<String>) {
 }
 
 /// The JSON `s` holds, when it holds some.
-fn inner_json(s: &str) -> Option<Value> {
+pub(super) fn inner_json(s: &str) -> Option<Value> {
     s.trim_start().starts_with(['{', '[']).then(|| serde_json::from_str(s).ok()).flatten()
 }
 
@@ -146,7 +165,7 @@ fn map_text(s: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 // ---------- apps ----------
 
 /// An app entry's (name, target): a pin, a folder widget's or the Start menu's app, or a launcher pair.
-fn app_of(v: &Value) -> Option<(&str, &str)> {
+pub(super) fn app_of(v: &Value) -> Option<(&str, &str)> {
     match v {
         Value::Object(o) => {
             let target = o.get("target").or_else(|| o.get("path"))?.as_str()?;
@@ -197,7 +216,7 @@ fn drop_apps(v: &mut Value, gone: &dyn Fn(&str) -> bool) {
 }
 
 /// What this PC has: its files, its apps by name.
-trait Here {
+pub(super) trait Here {
     fn exists(&self, target: &str) -> bool;
     fn by_name(&self, name: &str) -> Option<String>;
     fn exe(&self, target: &str) -> Option<String>;
@@ -205,10 +224,10 @@ trait Here {
     fn on_screen(&self, at: (i32, i32)) -> (i32, i32);
 }
 
-struct ThisPc(HashMap<String, String>);
+pub(super) struct ThisPc(HashMap<String, String>);
 
 impl ThisPc {
-    fn new() -> ThisPc {
+    pub(super) fn new() -> ThisPc {
         ThisPc(app_search::all().into_iter().rev().map(|h| (app_search::fold(&h.name), h.path)).collect())
     }
 }
@@ -242,7 +261,7 @@ impl Here for ThisPc {
 }
 
 /// `file` as this PC can use it, and the names of the apps it does not have.
-fn adapt(file: SetupFile, ours: &BTreeMap<String, String>, here: &dyn Here, local_settings: &Value) -> Pending {
+pub(super) fn adapt(file: SetupFile, ours: &BTreeMap<String, String>, here: &dyn Here, local_settings: &Value) -> (Pending, Origin) {
     let roots = Roots::new(&file.folders, ours);
     let mut kv: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in file.kv.into_iter().filter(|(k, _)| is_setup_key(k)) {
@@ -260,9 +279,12 @@ fn adapt(file: SetupFile, ours: &BTreeMap<String, String>, here: &dyn Here, loca
     };
     each(&mut kv, &mut notes, &mut |v| map_strings(v, &|s| roots.translate(s)));
 
+    let (kv_was, notes_was) = (text(kv.clone()), text(notes.clone()));
+
     // Apps installed elsewhere on this PC, then the ones it does not have.
     let mut moved: HashMap<String, Option<String>> = HashMap::new();
     let mut missing: Vec<String> = Vec::new();
+    let mut origin = Origin::default();
     each(&mut kv, &mut notes, &mut |v| {
         each_app(v, &mut |name, target| {
             let key = target.to_lowercase();
@@ -273,6 +295,10 @@ fn adapt(file: SetupFile, ours: &BTreeMap<String, String>, here: &dyn Here, loca
             let found = here.by_name(name).or_else(|| here.by_name(stem));
             if found.is_none() && !missing.iter().any(|m| m == name) {
                 missing.push(name.to_string());
+            }
+            match &found {
+                Some(f) => drop(origin.moved.insert(f.to_lowercase(), target.to_string())),
+                None => origin.gone.push(key.clone()),
             }
             moved.insert(key, found);
         });
@@ -319,9 +345,16 @@ fn adapt(file: SetupFile, ours: &BTreeMap<String, String>, here: &dyn Here, loca
             }
         }
     });
-    let text = |m: BTreeMap<String, Value>| m.into_iter().filter_map(|(k, v)| if let Value::String(s) = v { Some((k, s)) } else { None }).collect();
     missing.sort();
-    Pending { kv: text(kv), notes: text(notes), missing }
+    let pending = Pending { kv: text(kv), notes: text(notes), missing, quiet: false };
+    let pair = |now: &BTreeMap<String, String>, was: BTreeMap<String, String>| was.into_iter().filter_map(|(k, w)| Some((k.clone(), (now.get(&k)?.clone(), w)))).collect();
+    origin.kv = pair(&pending.kv, kv_was);
+    origin.notes = pair(&pending.notes, notes_was);
+    (pending, origin)
+}
+
+fn text(m: BTreeMap<String, Value>) -> BTreeMap<String, String> {
+    m.into_iter().filter_map(|(k, v)| if let Value::String(s) = v { Some((k, s)) } else { None }).collect()
 }
 
 // ---------- pictures ----------
@@ -338,7 +371,7 @@ fn pictures_in(text: &str, out: &mut Vec<String>) {
 
 // ---------- in and out ----------
 
-fn read_setup(db: &Db) -> Result<SetupFile, String> {
+pub(super) fn read_setup(db: &Db) -> Result<SetupFile, String> {
     let mut kv: BTreeMap<String, String> = db.kv_all().map_err(|e| e.to_string())?.into_iter().filter(|(k, _)| is_setup_key(k)).collect();
     // Not stored until the user changes them: the ones Windows' taskbar gave.
     kv.insert("pinned_apps".into(), serde_json::to_string(&apps_enum::pins()).map_err(|e| e.to_string())?);
@@ -346,12 +379,16 @@ fn read_setup(db: &Db) -> Result<SetupFile, String> {
     let mut names = Vec::new();
     kv.values().chain(notes.iter().filter(|(id, _)| is_setup_note(id)).map(|(_, v)| v)).for_each(|v| pictures_in(v, &mut names));
     let images = names.into_iter().filter_map(|n| media::read(&n).map(|(b, _)| (n, STANDARD.encode(b)))).collect();
-    Ok(SetupFile { kind: KIND.into(), format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), folders: folders(), kv, notes, images })
+    Ok(SetupFile { kind: KIND.into(), format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), revision: String::new(), folders: folders(), kv, notes, images })
 }
 
 /// The setup written to `path`.
 pub fn save(db: &Db, path: &Path) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(&read_setup(db)?).map_err(|e| e.to_string())?;
+    write(&read_setup(db)?, path)
+}
+
+pub(super) fn write(file: &SetupFile, path: &Path) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
     // Whole or not at all: a full disk must not leave half a setup under that name.
     let part = path.with_extension("json.part");
     std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path)).map_err(|e| {
@@ -374,19 +411,31 @@ pub enum LoadError {
 
 /// Readies the setup in `path` for the next start, the present one kept in `backup_path`. The caller then restarts.
 pub fn load(db: &Db, path: &Path) -> Result<(), LoadError> {
-    load_in(db, path, &data_dir())
+    let dir = data_dir();
+    load_in(db, path, &dir)?;
+    super::setup_sync::forget_origin(&dir);
+    Ok(())
 }
 
 fn load_in(db: &Db, path: &Path, dir: &Path) -> Result<(), LoadError> {
+    ready(db, read_file(path)?, dir, false).map(drop)
+}
+
+pub(super) fn read_file(path: &Path) -> Result<SetupFile, LoadError> {
     let failed = |e: std::io::Error| LoadError::Failed(e.to_string());
     if std::fs::metadata(path).map_err(failed)?.len() > MAX_FILE {
         return Err(LoadError::NotASetup);
     }
     let text = String::from_utf8(std::fs::read(path).map_err(failed)?).map_err(|_| LoadError::NotASetup)?;
-    let mut file = parse(text.trim_start_matches('\u{feff}')).ok_or(LoadError::NotASetup)?;
+    parse(text.trim_start_matches('\u{feff}')).ok_or(LoadError::NotASetup)
+}
+
+/// `file` readied in `dir` for the next start.
+pub(super) fn ready(db: &Db, mut file: SetupFile, dir: &Path, quiet: bool) -> Result<Origin, LoadError> {
     let images = std::mem::take(&mut file.images);
     let local = serde_json::to_value(super::settings::Settings::load(db)).unwrap_or_default();
-    let pending = adapt(file, &folders(), &ThisPc::new(), &local);
+    let (mut pending, origin) = adapt(file, &folders(), &ThisPc::new(), &local);
+    pending.quiet = quiet;
     let json = serde_json::to_string(&pending).map_err(|e| LoadError::Failed(e.to_string()))?;
     save(db, &dir.join(BACKUP)).map_err(LoadError::Failed)?;
     for (name, data) in images {
@@ -395,7 +444,8 @@ fn load_in(db: &Db, path: &Path, dir: &Path) -> Result<(), LoadError> {
             eprintln!("[lucent] setup picture {name}: {e}");
         }
     }
-    std::fs::write(dir.join(PENDING), json).map_err(failed)
+    std::fs::write(dir.join(PENDING), json).map_err(|e| LoadError::Failed(e.to_string()))?;
+    Ok(origin)
 }
 
 fn store(db: &Db, p: &Pending) -> rusqlite::Result<()> {
@@ -406,19 +456,20 @@ fn store(db: &Db, p: &Pending) -> rusqlite::Result<()> {
     db.replace_setup(&kv, &old, &notes)
 }
 
-/// At the start, before anything reads `db`: the setup a load left, if any. The names of the apps not on this PC.
+/// At the start, before anything reads `db`: the setup a load left, if any. The names of the apps not on this PC (None: nothing to
+/// tell).
 pub fn apply_pending(db: &Db) -> Option<Vec<String>> {
     apply_in(db, &data_dir())
 }
 
-fn apply_in(db: &Db, dir: &Path) -> Option<Vec<String>> {
+pub(super) fn apply_in(db: &Db, dir: &Path) -> Option<Vec<String>> {
     let path = dir.join(PENDING);
     let text = std::fs::read_to_string(&path).ok()?;
     // Gone first: a setup that cannot go in must not be tried at every start.
     std::fs::remove_file(&path).ok()?;
     let pending: Pending = serde_json::from_str(&text).ok()?;
     match store(db, &pending) {
-        Ok(()) => Some(pending.missing),
+        Ok(()) => (!pending.quiet).then_some(pending.missing),
         Err(e) => {
             eprintln!("[lucent] setup not loaded: {e}");
             None
@@ -427,11 +478,11 @@ fn apply_in(db: &Db, dir: &Path) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
 
-    struct Laptop;
+    pub struct Laptop;
     impl Here for Laptop {
         fn exists(&self, t: &str) -> bool {
             [r"C:\Users\ana\OneDrive\Escritorio\Juegos", r"C:\Users\ana\AppData\Roaming\Menu\Discord.lnk", r"shell:AppsFolder\Wsp!App"].iter().any(|p| p.eq_ignore_ascii_case(t))
@@ -451,7 +502,7 @@ mod tests {
         v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
 
-    fn tower() -> SetupFile {
+    pub fn tower() -> SetupFile {
         let pins = json!([
             { "target": r"C:\Users\USUARIO\AppData\Roaming\Menu\Discord.lnk", "name": "Discord", "iconKey": r"C:\Users\USUARIO\AppData\Roaming\Menu\Discord.lnk", "exe": r"C:\Users\USUARIO\AppData\Local\Discord\app-1\Discord.exe" },
             { "target": r"C:\Users\USUARIO\Desktop\Juegos", "name": "Juegos", "iconKey": "settings:gaming", "exe": null },
@@ -485,7 +536,7 @@ mod tests {
         }
     }
 
-    fn laptop_folders() -> BTreeMap<String, String> {
+    pub fn laptop_folders() -> BTreeMap<String, String> {
         map(&[("user", r"C:\Users\ana"), ("desktop", r"C:\Users\ana\OneDrive\Escritorio"), ("appdata", r"C:\Users\ana\AppData\Roaming")])
     }
 
@@ -495,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_setup_is_translated_to_the_other_pc() {
-        let p = adapt(tower(), &laptop_folders(), &Laptop, &json!({ "gpuPreference": "auto", "ecoMode": true }));
+        let (p, _) = adapt(tower(), &laptop_folders(), &Laptop, &json!({ "gpuPreference": "auto", "ecoMode": true }));
         let pins = at(&p, "pinned_apps");
         let targets: Vec<&str> = pins.as_array().unwrap().iter().map(|p| p["target"].as_str().unwrap()).collect();
         let spotify = r"shell:AppsFolder\SpotifyAB!Spotify";
@@ -536,7 +587,7 @@ mod tests {
             db.kv_set(k, v).unwrap();
         }
         db.save_note("notes-1", "written here").unwrap();
-        let p = Pending { kv: map(&[("settings", "new"), ("layout", "new"), ("clipboard_pins", "theirs")]), notes: map(&[("notes-1", "theirs"), ("notes-2", "theirs"), ("folder:a", "new")]), missing: vec![] };
+        let p = Pending { kv: map(&[("settings", "new"), ("layout", "new"), ("clipboard_pins", "theirs")]), notes: map(&[("notes-1", "theirs"), ("notes-2", "theirs"), ("folder:a", "new")]), ..Default::default() };
         store(&db, &p).unwrap();
         assert_eq!((db.kv_get("settings").as_deref(), db.kv_get("layout").as_deref()), (Some("new"), Some("new")));
         assert_eq!((db.kv_get("island_widget"), db.kv_get(r"layout:\\.\DISPLAY2")), (None, None));
@@ -561,7 +612,7 @@ mod tests {
         let f = parse(&text).unwrap();
         assert!(f.kv["settings"].contains("black") && f.notes.contains_key("folder:a") && f.folders.contains_key("user"));
         // On the same PC the setup comes back as it was.
-        let p = adapt(f, &folders(), &ThisPc::new(), &json!({}));
+        let (p, _) = adapt(f, &folders(), &ThisPc::new(), &json!({}));
         assert!(p.kv["settings"].contains("black"));
         for bad in ["", "{}", "[]", r#"{"kind":"lucent-obsidian-setup","format":99,"kv":{"settings":"{}"}}"#, r#"{"kind":"other","format":1,"kv":{"settings":"{}"}}"#] {
             assert!(parse(bad).is_none(), "{bad}");

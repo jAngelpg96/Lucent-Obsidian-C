@@ -223,6 +223,7 @@ pub enum Act {
     SetupSave(isize, &'static str),
     SetupLoad(isize, &'static str),
     SetupUndo(&'static str),
+    SetupSync(lucent_core::storage::setup_sync::Mode),
 }
 
 fn value<T: Serialize>(v: &T) -> Value {
@@ -1073,6 +1074,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
             let (host, lang) = (host.clone(), lucent_core::i18n::Lang::parse(lang));
             slow("setup-load", move || report("setup", crate::setup::load(&host, owner, lang)));
         }
+        Act::SetupSync(mode) => report("sync", crate::setup::set_sync(host, mode)),
         Act::SetupUndo(lang) => {
             let (host, lang) = (host.clone(), lucent_core::i18n::Lang::parse(lang));
             slow("setup-undo", move || report("setup", crate::setup::undo(&host, lang)));

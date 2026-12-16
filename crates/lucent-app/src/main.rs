@@ -3351,6 +3351,7 @@ impl ApplicationHandler<UserEvent> for App {
         static UPDATES: std::sync::Once = std::sync::Once::new();
         UPDATES.call_once(|| {
             self.rt.spawn(update::watch(self.host.clone()));
+            setup::watch_sync(self.host.clone());
             // Live notification-area icons; its window exists only while the taskbar is replaced.
             lucent_core::win32::tray_host::start(self.host.clone());
         });

@@ -58,7 +58,7 @@ async fn wait_for_quiet() {
 }
 
 /// Nobody is typing or clicking, and no game or fullscreen app is in front.
-fn quiet() -> bool {
+pub fn quiet() -> bool {
     use lucent_core::win32::dock::{d3d_fullscreen, foreground_info, should_hide_for};
     let fg = foreground_info(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
     let busy = fg.as_ref().is_some_and(|f| f.game || should_hide_for(Some(f), f.monitor, d3d_fullscreen()));
