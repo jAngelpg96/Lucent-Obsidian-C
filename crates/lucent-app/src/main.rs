@@ -1307,6 +1307,10 @@ impl App {
         } else {
             self.extra_needs(&mut needs);
         }
+        // The edge clock shows the device batteries, game running or not.
+        if self.edge_clocks.iter().any(edge_clock::EdgeClock::wanted) {
+            needs.push(Need::Batteries);
+        }
         needs.sort();
         needs.dedup();
         if needs == self.demand {
@@ -2627,7 +2631,8 @@ impl App {
         // Made again when its screen or edge changed since.
         self.edge_clocks.retain(|c| c.bar != i || (c.mon == bar.monitor_rect && c.edge == edge));
         if let Some(c) = self.edge_clocks.iter_mut().find(|c| c.bar == i) {
-            return c.set_want(on);
+            c.set_want(on);
+            return self.sync_demand();
         }
         if !on {
             return;
@@ -2640,6 +2645,7 @@ impl App {
             Ok(mut c) => {
                 c.set_want(true);
                 self.edge_clocks.push(c);
+                self.sync_demand();
             }
             Err(e) => eprintln!("lucent-obsidian: edge clock: {e}"),
         }
@@ -2660,6 +2666,20 @@ impl App {
         let (frame, toggled) = self.edge_clocks[k].draw(&style, &bar.dock.widgets.data);
         for a in frame.acts {
             self.runner.send(a);
+        }
+        // The device glyphs, from the cache the docks fill.
+        for key in frame.icons {
+            match self.icon_cache.get(&key) {
+                Some(mips) => {
+                    self.edge_clocks[k].panel.set_icon(&key, mips);
+                    self.edge_clocks[k].panel.redraw();
+                }
+                None => {
+                    if self.requested.insert(key.clone()) {
+                        let _ = self.icons.send(key);
+                    }
+                }
+            }
         }
         if toggled {
             let place = edge_clock::Place { locked: !self.edge_clocks[k].place.locked, ..self.edge_clocks[k].place };
@@ -3556,6 +3576,10 @@ impl ApplicationHandler<UserEvent> for App {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
                     }
+                    for c in &mut self.edge_clocks {
+                        c.panel.set_icon(&key, &mips);
+                        c.panel.redraw();
+                    }
                     if let Some(p) = &mut self.settings_panel {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
@@ -3773,6 +3797,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if changed {
                     for p in &self.pinned {
                         p.panel.redraw();
+                    }
+                    for c in &self.edge_clocks {
+                        c.panel.redraw();
                     }
                 }
                 if let Some(p) = self.picker.as_ref().filter(|_| changed) {

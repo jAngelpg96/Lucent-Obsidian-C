@@ -60,6 +60,16 @@ fn slots(span: Span, w: f32, d: f32) -> usize {
 
 struct Devices;
 
+/// The devices with a ring to show: those telling a charge, or charging.
+pub fn charged(data: &super::data::Data) -> Vec<&Value> {
+    data.get("batteries").as_array().into_iter().flatten().filter(|d| num(d, "battery").is_some() || flag(d, "charging")).collect()
+}
+
+/// A ring of diameter `d` for `dev` centred on `c`, for cards off the bar (the edge clock).
+pub fn ring_at(ui: &mut Ui, c: (f32, f32), d: f32, dev: &Value) {
+    Devices::ring(ui, c, d, Some(dev));
+}
+
 /// « 70% », « ~70% » when the device only tells a rough level.
 fn percent(dev: &Value) -> String {
     format!("{}{}%", if flag(dev, "about") { "~" } else { "" }, num(dev, "battery").unwrap_or(0.0).clamp(0.0, 100.0).round())
@@ -108,7 +118,7 @@ impl DockWidget for Devices {
         if ui.card(r, true) {
             ui.toggle_flyout = true;
         }
-        let list: Vec<&Value> = ui.cx.data.get("batteries").as_array().into_iter().flatten().filter(|d| num(d, "battery").is_some() || flag(d, "charging")).collect();
+        let list = charged(ui.cx.data);
         let d = r[3] - 6.0;
         let shown = list.len().clamp(1, slots(span, r[2], d));
         let cy = r[1] + r[3] / 2.0;

@@ -1,7 +1,8 @@
 //! The edge clock: while a game or fullscreen app keeps the bar off one screen and another screen's bar is slid away
 //! by auto-hide, the bar's clock stays at that free screen's docked edge in a glass card of its tile size. It fades out
 //! as the bar comes back and in again when it leaves. Dragged, it slides along the edge (kept in `kv.edge_clock`); a
-//! right-click turns the card into a Lock / Unlock button. A plain click does nothing.
+//! right-click turns the card into a Lock / Unlock button. A plain click does nothing. Beside the time (under it on a
+//! side edge) it shows one battery ring per device that tells its charge, as the device batteries widget does.
 
 use std::time::Instant;
 
@@ -17,7 +18,7 @@ use crate::panel::{Frame, Panel, Style};
 use crate::ui::paint::Align;
 use crate::ui::theme::Size;
 use crate::widgets::data::Data;
-use crate::widgets::{self, DockWidget, Span};
+use crate::widgets::{self, DockWidget, Span, devices};
 
 pub const KV: &str = "edge_clock";
 /// Gap between the card and the screen's edge and ends, CSS px.
@@ -48,6 +49,23 @@ pub fn parse(raw: Option<&str>) -> Place {
 
 pub fn to_json(p: Place) -> String {
     json!({ "at": p.at, "locked": p.locked }).to_string()
+}
+
+/// Room around each battery ring, CSS px.
+const RING_PAD: f32 = 6.0;
+
+/// The diameter of the battery rings on a card whose clock tile is `clock`.
+fn ring_size(clock: (f32, f32)) -> f32 {
+    clock.0.min(clock.1) - RING_PAD
+}
+
+/// The card holding the clock tile and `rings` battery rings: in a row, or in a column on a side edge.
+fn card_size(clock: (f32, f32), vertical: bool, rings: usize) -> (f32, f32) {
+    if rings == 0 {
+        return clock;
+    }
+    let more = rings as f32 * (ring_size(clock) + RING_PAD) + RING_PAD;
+    if vertical { (clock.0, clock.1 + more) } else { (clock.0 + more, clock.1) }
 }
 
 /// The room the card can slide in along `edge` of `mon` (physical px): its first top-left coordinate and the length.
@@ -99,6 +117,8 @@ pub struct EdgeClock {
     pub edge: DockEdge,
     widget: Box<dyn DockWidget>,
     span: Span,
+    /// The clock tile's own size, CSS px (the card is bigger when devices show).
+    tile: (f32, f32),
     pub place: Place,
     /// Wanted on screen: fades toward 1, else toward 0 and hides.
     want: bool,
@@ -119,7 +139,7 @@ impl EdgeClock {
         let c = (widgets::span_width(size, span), widgets::tile_height(size));
         let mut panel = Panel::new(event_loop, gpus, pos_at(mon, edge, c, scale, place.at), c, (c.1 * 0.36).round(), lang, "LucentObsidianEdgeClock", exclude)?;
         panel.instance = "edge-clock".into();
-        let mut clock = EdgeClock { panel, bar, mon, edge, widget, span, place, want: false, fade: 0.0, step_at: Instant::now(), grab: None, menu: false, wake: None };
+        let mut clock = EdgeClock { panel, bar, mon, edge, widget, span, tile: c, place, want: false, fade: 0.0, step_at: Instant::now(), grab: None, menu: false, wake: None };
         clock.layout();
         Ok(clock)
     }
@@ -128,6 +148,11 @@ impl EdgeClock {
     fn layout(&mut self) {
         let pos = pos_at(self.mon, self.edge, self.panel.card, self.panel.scale, self.place.at);
         self.panel.place(pos);
+    }
+
+    /// Wanted on screen (its devices are read while it is).
+    pub fn wanted(&self) -> bool {
+        self.want
     }
 
     pub fn set_want(&mut self, on: bool) {
@@ -222,6 +247,14 @@ impl EdgeClock {
         self.panel.alpha = eased;
         self.panel.opacity = eased;
         self.panel.zoom = 0.94 + 0.06 * eased;
+        // Devices come and go: the card grows and shrinks with them, staying in its place along the edge.
+        let devices = devices::charged(data);
+        let (tile, vertical) = (self.tile, self.edge.vertical());
+        let size = card_size(tile, vertical, devices.len());
+        if size != self.panel.card {
+            self.panel.resize(size);
+            self.layout();
+        }
         let (widget, span, menu, locked) = (&mut self.widget, self.span, self.menu, self.place.locked);
         let mut toggled = false;
         let mut frame = self.panel.draw(style, data, |ui, r| {
@@ -237,7 +270,14 @@ impl EdgeClock {
                 ui.label(label, size, 600, r[0] + 4.0, r[2] - 8.0, cy + size * 0.7, Align::Center, t.text);
                 toggled = ui.clicked(r);
             } else {
-                widget.tile(ui, r, span);
+                let clock = if vertical { [r[0], r[1], r[2], tile.1] } else { [r[0], r[1], tile.0, r[3]] };
+                widget.tile(ui, clock, span);
+                let d = ring_size(tile);
+                for (k, dev) in devices.iter().enumerate() {
+                    let along = k as f32 * (d + RING_PAD) + d / 2.0;
+                    let c = if vertical { (r[0] + r[2] / 2.0, r[1] + tile.1 + along) } else { (r[0] + tile.0 + along, r[1] + r[3] / 2.0) };
+                    devices::ring_at(ui, c, d, dev);
+                }
             }
             // A plain click does nothing here: no flyout.
             ui.toggle_flyout = false;
@@ -266,6 +306,13 @@ mod tests {
         assert_eq!(parse(None), Place::default());
         assert_eq!(parse(Some("nope")), Place::default());
         assert_eq!(parse(Some(r#"{"at":7}"#)), Place { at: 1.0, locked: false });
+    }
+
+    #[test]
+    fn the_card_grows_with_its_devices() {
+        assert_eq!(card_size((100.0, 56.0), false, 0), (100.0, 56.0));
+        assert_eq!(card_size((100.0, 56.0), false, 2), (100.0 + 2.0 * 56.0 + 6.0, 56.0));
+        assert_eq!(card_size((60.0, 56.0), true, 3), (60.0, 56.0 + 3.0 * 56.0 + 6.0));
     }
 
     #[test]
