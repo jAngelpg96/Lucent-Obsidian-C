@@ -116,6 +116,8 @@ impl DockWidget for Clock {
         if ui.card(r, true) {
             ui.toggle_flyout = true;
         }
+        // Cards off the bar (the edge clock, pinned ones) have no `tick`: the tile asks for the next minute itself.
+        ui.wake_in(to_next_minute(cx));
         let cy = r[1] + r[3] / 2.0;
         let one = span == Span::One;
         let big = if one { cx.size.font } else { cx.size.font + 4.0 };
@@ -305,6 +307,7 @@ impl DockWidget for WorldClocks {
     fn tile(&mut self, ui: &mut Ui, r: [f32; 4], span: Span) {
         let cx = ui.cx;
         ui.card(r, false);
+        ui.wake_in(to_next_minute(cx));
         let n = match span {
             Span::One => 1,
             Span::Two => 2,

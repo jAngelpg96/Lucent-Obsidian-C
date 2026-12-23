@@ -225,8 +225,9 @@ pub struct Settings {
     pub edge_clock: bool,
     /// Widgets on the bar cannot be dragged, resized, pulled off or removed.
     pub lock_widgets: bool,
-    /// The bar's ends, inner rim and Start button cannot be dragged to resize it (Settings still can).
-    pub lock_bar_size: bool,
+    /// The bar cannot be dragged: not moved away from or to another edge, nor resized by its ends, inner rim or
+    /// Start button (Settings still can). On by default.
+    pub lock_bar: bool,
     /// Family name of the interface font (`lucent_render::FONTS`).
     pub font: String,
     /// While a fullscreen app has the dock hidden, a cursor resting still at the docked edge (no
@@ -398,7 +399,7 @@ impl Default for Settings {
             keep_other_screens: true,
             edge_clock: true,
             lock_widgets: false,
-            lock_bar_size: false,
+            lock_bar: true,
             font: "Inter".into(),
             fullscreen_dwell_reveal: false,
             auto_hide_dock: true,

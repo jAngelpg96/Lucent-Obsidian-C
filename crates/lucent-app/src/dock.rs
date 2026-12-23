@@ -2346,7 +2346,7 @@ impl Dock {
             if button == Button::Left {
                 // Its top and bottom rims grab the bar too: icons and widgets fill the whole height otherwise.
                 let pill = self.pill();
-                if !self.settings.full_bar() && !self.settings.side() && (p.1 < pill[1] + GRAB_RIM || p.1 > pill[1] + pill[3] - GRAB_RIM) {
+                if !self.settings.lock_bar && !self.settings.full_bar() && !self.settings.side() && (p.1 < pill[1] + GRAB_RIM || p.1 > pill[1] + pill[3] - GRAB_RIM) {
                     key = None;
                     // The widget under the rim must not read this press as its own click.
                     self.widgets.input.press_at = None;
@@ -2357,7 +2357,7 @@ impl Dock {
                     return;
                 }
                 // The bar's own background (not a full-width taskbar): grab it to move the dock.
-                if key.is_none() && !self.settings.full_bar() {
+                if key.is_none() && !self.settings.lock_bar && !self.settings.full_bar() {
                     self.grab = Some(Grab { offset: self.settings.dock_offset as f32, y: p.1, win: self.placed, moved: false });
                 }
             }
@@ -2372,7 +2372,7 @@ impl Dock {
             let edge = if self.rtl() { r[0] } else { r[0] + r[2] };
             (p.0 - edge).abs() <= EDGE && p.1 >= r[1] && p.1 <= r[1] + r[3]
         };
-        if let Some(node) = self.layout.get(Node::Start).filter(|_| !self.settings.lock_bar_size) {
+        if let Some(node) = self.layout.get(Node::Start).filter(|_| !self.settings.lock_bar) {
             if near(self.rect_of(&Key::Start, node.w)) {
                 return Some(Resize { tiles: self.settings.start_button_width as f32, x: p.0, frame: None, widget: None, bar: None });
             }
@@ -2394,7 +2394,7 @@ impl Dock {
     /// A handle that resizes the whole bar: either end or the inner rim of the resting capsule (the bulge and the
     /// magnified icons move the drawn one, so the resting shape is used, with a generous band on both sides).
     fn bar_handle(&self, p: (f32, f32)) -> Option<Resize> {
-        if self.settings.side() || self.settings.full_bar() || self.settings.lock_bar_size {
+        if self.settings.side() || self.settings.full_bar() || self.settings.lock_bar {
             return None;
         }
         let r = self.target_pill();
@@ -3254,8 +3254,42 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_bar_is_neither_moved_nor_resized() {
+        for locked in [false, true] {
+            let mut d = dock(Lang::En);
+            assert!(d.settings.lock_bar, "locked unless turned off");
+            d.settings.lock_bar = locked;
+            d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+            let r = d.target_pill();
+            let (mid, end) = ((r[0] + r[2] / 2.0, r[1] + 2.0), (r[0] + r[2], r[1] + r[3] / 2.0));
+            assert_eq!(d.bar_handle(end).is_some(), !locked, "end");
+            assert_eq!(d.bar_handle(mid).is_some(), !locked, "inner rim");
+            // The bottom rim grabs the bar to move it.
+            let rim = (mid.0, r[1] + r[3] - 2.0);
+            d.pointer_move(rim);
+            d.pointer_down(Button::Left, rim);
+            assert_eq!(d.grab.is_some(), !locked, "move");
+        }
+    }
+
+    #[test]
+    fn a_clock_off_the_bar_asks_to_be_drawn_at_the_next_minute() {
+        let d = dock(Lang::En);
+        let parts = CxParts { settings: &d.settings, theme: &d.theme, size: &d.size, lang: d.lang, now: chrono::Local::now(), card_radius: 12.0, icons: &d.icons, pictures: &d.pictures };
+        let mut m = Fixed;
+        for id in ["clock", "world-clocks"] {
+            let cx = parts.cx(&d.widgets.data, "edge-clock");
+            let (mut p, mut input, mut acts) = (Painter::new(1.0, (200.0, 80.0)), Default::default(), Vec::new());
+            let mut ui = widgets::ui::Ui::new(&mut p, &mut m, &mut input, &mut acts, &cx, 1.0);
+            widgets::make(id).expect(id).tile(&mut ui, [0.0, 0.0, 100.0, 56.0], Span::One);
+            assert!(ui.wake.is_some_and(|w| w > 0.0 && w <= 60.1), "{id}: {:?}", ui.wake);
+        }
+    }
+
+    #[test]
     fn pulling_the_bars_end_shows_more_of_a_cropped_start_picture() {
         let mut d = dock(Lang::En);
+        d.settings.lock_bar = false;
         d.media = Some(Media { w: 200, h: 100, frames: Vec::new() });
         d.settings.start_button_width = 10.0;
         d.frame(1.0 / 60.0, &mut Fixed, 1.0);
