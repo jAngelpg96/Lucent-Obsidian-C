@@ -477,7 +477,32 @@ fn can_take_alt_tab() -> bool {
     let _ = unsafe { SystemParametersInfoW(SPI_GETSCREENREADER, 0, Some(&mut reader as *mut _ as *mut _), Default::default()) };
     let covers = |i: &ForegroundInfo| i.rect.left <= i.monitor.left && i.rect.top <= i.monitor.top && i.rect.right >= i.monitor.right && i.rect.bottom >= i.monitor.bottom;
     let game = foreground_info(fg).is_some_and(|i| i.game && covers(&i)) || unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN);
-    !reader.as_bool() && !game
+    !reader.as_bool() && !game && !game_open()
+}
+
+/// A game is running full screen, or was and is now minimized: Alt+Tab stays Windows' own, also on the way back to it.
+/// Lucent's switcher restoring an exclusive fullscreen game left Rocket League a tiny window on the other screen.
+fn game_open() -> bool {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsIconic, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        // Minimized windows count as visible.
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && super::dock::foreground_info(hwnd).is_some_and(|i| is_played(&i, unsafe { IsIconic(hwnd) }.as_bool())) {
+            unsafe { *(found.0 as *mut bool) = true };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found = false;
+    // An early stop is reported as an error.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut bool as isize)) };
+    found
+}
+
+/// A game's window that is minimized or takes its whole screen. A small one (a desktop pet from a game library, a
+/// windowed game) leaves Alt+Tab to Lucent.
+fn is_played(i: &super::dock::ForegroundInfo, minimized: bool) -> bool {
+    i.game && (minimized || super::dock::game_fullscreen(Some(i), false))
 }
 
 /// One key for the Alt+Tab machine. True: Windows must not see it.
@@ -769,6 +794,17 @@ mod tests {
 
     const TAB: u32 = 9;
     const ALT_UP: (u32, bool, bool, bool, bool) = (0xA4, false, false, false, false);
+
+    #[test]
+    fn a_game_minimized_or_full_screen_keeps_alt_tab_with_windows() {
+        let screen = windows::Win32::Foundation::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let small = windows::Win32::Foundation::RECT { left: 100, top: 100, right: 300, bottom: 300 };
+        let window = |rect, game| super::super::dock::ForegroundInfo { class: "Game".into(), own_process: false, zoomed: false, has_caption: false, has_thick_frame: false, rect, monitor: screen, game, wallpaper: false };
+        assert!(is_played(&window(screen, true), false));
+        assert!(is_played(&window(small, true), true), "minimized");
+        assert!(!is_played(&window(small, true), false), "a desktop pet or a windowed game");
+        assert!(!is_played(&window(screen, false), false) && !is_played(&window(small, false), true));
+    }
 
     #[test]
     fn alt_tab_opens_steps_and_commits_on_release() {

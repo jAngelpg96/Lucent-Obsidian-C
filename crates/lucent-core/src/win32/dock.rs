@@ -236,7 +236,13 @@ pub fn is_game_path(path: &str) -> bool {
     let p = path.to_lowercase().replace('/', "\\");
     let exe = p.rsplit('\\').next().unwrap_or("");
     // Wallpaper Engine lives in a Steam library but draws the desktop (and its settings window is no game).
-    GAME_DIRS.iter().any(|d| p.contains(d)) && !NOT_GAMES.contains(&exe) && !p.contains("\\wallpaper_engine\\")
+    (GAME_DIRS.iter().any(|d| p.contains(d)) || in_epic_install(path)) && !NOT_GAMES.contains(&exe) && !p.contains("\\wallpaper_engine\\")
+}
+
+/// Epic installs a game wherever the user chose (`D:\Juegos\rocketleague`): the folder it keeps its download data in
+/// (`.egstore`) marks it, at any level above the exe.
+fn in_epic_install(path: &str) -> bool {
+    std::path::Path::new(path).ancestors().skip(1).any(|dir| dir.join(".egstore").is_dir())
 }
 
 /// Live wallpaper engines: their window fills the screen behind (or, once clicked, in front of) the desktop icons.
@@ -536,6 +542,18 @@ mod game_tests {
         assert!(!super::is_game_path(r"C:\Program Files (x86)\Steam\steam.exe"));
         assert!(!super::is_game_path(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"));
         assert!(!super::is_game_path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+    }
+
+    #[test]
+    fn an_epic_game_is_one_wherever_it_was_installed() {
+        let root = std::env::temp_dir().join(format!("lucent-egstore-{}", std::process::id()));
+        let exe = root.join(r"rocketleague\Binaries\Win64\RocketLeague.exe");
+        let path = exe.to_str().unwrap();
+        assert!(!super::is_game_path(path), "no mark, no game");
+        std::fs::create_dir_all(root.join(r"rocketleague\.egstore")).unwrap();
+        assert!(super::is_game_path(path));
+        assert!(!super::is_game_path(root.join("other.exe").to_str().unwrap()), "only what is under the game's folder");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

@@ -101,7 +101,7 @@ pub enum Command {
     Quit,
     ShowDesktop,
     /// Start button toggled (true = open).
-    Start(bool),
+    Start,
     /// The dock changed a setting itself (bar dragged to a new place, Start button resized, widget removed): main.rs
     /// applies it to every dock and saves it.
     Apply(NewSettings),
@@ -2654,7 +2654,11 @@ impl Dock {
 
     fn click(&mut self, key: Key) -> Option<Command> {
         match key {
-            Key::Start => Some(Command::Start(self.toggle_start())),
+            // Windows' own Start; Lucent's menu stays on the Win key (when on) and its options on the right click.
+            Key::Start => {
+                self.dismiss();
+                Some(Command::Start)
+            }
             Key::App(id) => {
                 self.close_preview();
                 self.hover_app = None;
@@ -3214,7 +3218,7 @@ mod tests {
         // Not focused: the first window still on screen.
         assert_eq!({ let p = centre(&d, "c"); click(&mut d, Button::Left, p) }, Some(Command::Activate(9)));
         let start = d.rect_of(&Key::Start, layout::start_tile(&d.size));
-        assert_eq!(click(&mut d, Button::Left, (start[0] + 5.0, start[1] + 5.0)), Some(Command::Start(true)));
+        assert_eq!(click(&mut d, Button::Left, (start[0] + 5.0, start[1] + 5.0)), Some(Command::Start));
         // Outside the capsule nothing happens (the window is click-through there anyway).
         assert_eq!(click(&mut d, Button::Left, (10.0, 10.0)), None);
     }

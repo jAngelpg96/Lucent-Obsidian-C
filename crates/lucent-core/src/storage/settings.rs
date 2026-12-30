@@ -443,7 +443,7 @@ impl Default for Settings {
             apps_max: 0,
             app_volume_step: 5,
             win_key_search: false,
-            alt_tab: true,
+            alt_tab: false,
             alt_tab_hover: true,
             admin_keys: false,
             tray_pinned: Vec::new(),
@@ -617,6 +617,18 @@ impl Settings {
         settings.schema = SCHEMA;
         settings.fork_schema = FORK_SCHEMA;
         (settings, migrated)
+    }
+
+    /// This fork leaves Alt+Tab to Windows: Lucent's switcher goes off once on each PC, and the toggle in Settings
+    /// still turns it back on.
+    pub fn hand_alt_tab_to_windows(&mut self, db: &Db) {
+        const DONE: &str = "windows_alt_tab";
+        if db.kv_get(DONE).is_none() {
+            self.alt_tab = false;
+            if self.save(db).is_ok() {
+                let _ = db.kv_set(DONE, "1");
+            }
+        }
     }
 
     pub fn save(&self, db: &Db) -> Result<(), String> {

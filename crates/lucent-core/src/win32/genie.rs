@@ -557,7 +557,10 @@ pub fn genie_prepare(hwnd_raw: i64) {
 /// With `icon` (the dock icon's screen rect), minimize / restore run the genie animation.
 pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), String> {
     let hwnd = HWND(hwnd_raw as isize as *mut core::ffi::c_void);
-    let icon = icon.map(|[left, top, right, bottom]| RECT { left, top, right, bottom }).filter(|r| r.right > r.left && r.bottom > r.top);
+    // No animation for a game: it makes the window layered and pictures it, which throws an exclusive fullscreen one
+    // off its screen.
+    let game = super::dock::foreground_info(hwnd).is_some_and(|i| i.game);
+    let icon = icon.filter(|_| !game).map(|[left, top, right, bottom]| RECT { left, top, right, bottom }).filter(|r| r.right > r.left && r.bottom > r.top);
     match activation(hwnd)? {
         Activation::Restore => {
             unsafe {

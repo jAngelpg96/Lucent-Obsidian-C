@@ -563,8 +563,11 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
                 s.save(&db)
             }),
             Command::ShowDesktop => apps_enum::toggle_desktop(),
-            // The Start menu is drawn by the dock (widgets/start.rs); Settings come with Step 4.
-            Command::Start(_) => Ok(()),
+            // The Start button: Windows' own Start.
+            Command::Start => {
+                win_key::open_native_start();
+                Ok(())
+            }
             Command::Quit | Command::AddWidgets | Command::Settings | Command::Undo => Ok(()),
             Command::Apply(_) | Command::RemoveWidget(_) | Command::FloatWidget(..) | Command::MoveWidget(..) | Command::PickStartPicture | Command::ResetStartPicture => Ok(()),
             Command::PinStart { .. } | Command::UnpinStart(_) => Ok(()),
@@ -4479,6 +4482,7 @@ fn main() {
     let loaded = lucent_core::storage::setup_file::apply_pending(&db);
     apps_enum::load_pins(&db);
     let mut settings = Settings::load(&db);
+    settings.hand_alt_tab_to_windows(&db);
     repair_store_pins(&db, &mut settings);
     pin_games_folder(&db, &mut settings);
     if let Some(theme) = &options.theme {
