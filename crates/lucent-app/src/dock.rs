@@ -3291,6 +3291,25 @@ mod tests {
     }
 
     #[test]
+    fn the_spotify_tile_shows_the_time_without_seeking() {
+        let mut d = dock(Lang::En);
+        let state = serde_json::json!({ "available": true, "title": "Song", "status": "Paused", "canSeek": true, "positionMs": 1000, "durationMs": 100_000 });
+        d.widgets.data.apply("media:state", state.clone());
+        d.widgets.data.apply("spotify:state", state);
+        let parts = CxParts { settings: &d.settings, theme: &d.theme, size: &d.size, lang: d.lang, now: chrono::Local::now(), card_radius: 12.0, icons: &d.icons, pictures: &d.pictures };
+        for (id, seeks) in [("media", true), ("spotify", false)] {
+            let cx = parts.cx(&d.widgets.data, "bar");
+            let at = (100.0, 51.0);
+            let mut input = widgets::ui::Input { cursor: at, press: Some((at.0, at.1, Button::Left)), ..Default::default() };
+            let (mut p, mut m, mut acts) = (Painter::new(1.0, (200.0, 80.0)), Fixed, Vec::new());
+            let mut ui = widgets::ui::Ui::new(&mut p, &mut m, &mut input, &mut acts, &cx, 1.0);
+            widgets::make(id).expect(id).tile(&mut ui, [0.0, 0.0, 200.0, 56.0], Span::Two);
+            let sought = acts.iter().any(|a| matches!(a, widgets::act::Act::Seek(_) | widgets::act::Act::SpotifySeek(_)));
+            assert_eq!(sought, seeks, "{id}");
+        }
+    }
+
+    #[test]
     fn pulling_the_bars_end_shows_more_of_a_cropped_start_picture() {
         let mut d = dock(Lang::En);
         d.settings.lock_bar = false;

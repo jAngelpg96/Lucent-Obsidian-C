@@ -724,7 +724,15 @@ impl DockWidget for Media {
         };
         if seek {
             let inset = cx.card_radius.min(14.0);
-            self.seek_bar(ui, [r[0] + inset, r[1] + r[3] - 6.0, r[2] - 2.0 * inset, 3.0], m);
+            let line = [r[0] + inset, r[1] + r[3] - 6.0, r[2] - 2.0 * inset, 3.0];
+            if self.spotify {
+                // Spotify's tile only shows the time: it was moved by accident. Seeking is the flyout's.
+                let frac = self.position(m) as f32 / num(m, "durationMs").unwrap_or(1.0) as f32;
+                let accent = ui.t().accent;
+                ui.progress_ltr(line, frac, accent);
+            } else {
+                self.seek_bar(ui, line, m);
+            }
         }
         self.wheel(ui, r, m);
         self.badge(ui, r, m);
