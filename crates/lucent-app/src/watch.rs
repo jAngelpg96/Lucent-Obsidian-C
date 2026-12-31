@@ -120,7 +120,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A new set of docks (start, monitor change): the per-dock state starts over.
+    /// A new set of docks or rules: a new dock window starts over, one that stays keeps its state.
     pub fn set_docks(&self, docks: Vec<Dock>, r: Rules) {
         let mut s = self.state.lock();
         s.generation += 1;
@@ -153,6 +153,8 @@ pub fn start<E: From<Event> + Send + 'static + std::fmt::Debug>(proxy: EventLoop
 }
 
 struct PerDock {
+    /// The dock window this state is about.
+    hwnd: isize,
     full: bool,
     /// The window that covers this screen (`keep_others`), 0 when none.
     cover: isize,
@@ -164,8 +166,29 @@ struct PerDock {
     stale: StaleHold,
     /// A game or fullscreen app keeps this screen's bar away (an edge peek aside).
     covered: bool,
+    /// What covers it is a remote desktop session: no edge clock elsewhere on its account.
+    remote: bool,
     /// Its edge clock is wanted.
     clock: bool,
+}
+
+impl PerDock {
+    fn new(hwnd: isize) -> Self {
+        Self { hwnd, full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default(), covered: false, remote: false, clock: false }
+    }
+}
+
+/// The state after `set_docks`: a bar that is still the same window keeps what was decided about it. It is still hidden
+/// or shown on the event loop's side, so starting over would never tell it to come back.
+fn carry_over(mut old: Vec<PerDock>, docks: &[Dock]) -> Vec<PerDock> {
+    docks
+        .iter()
+        .map(|d| match old.iter().position(|o| o.hwnd == d.hwnd) {
+            // The edge clocks are asked for again.
+            Some(i) => PerDock { clock: false, ..old.swap_remove(i) },
+            None => PerDock::new(d.hwnd),
+        })
+        .collect()
 }
 
 /// « Seulement sur le bureau » (Lucent 2.1.5 `desktop_in_front`): the desktop, a shell surface (Start, Alt+Tab, the
@@ -186,6 +209,11 @@ pub fn maximized_on(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
 /// one may still do so.
 fn elsewhere(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
     fg.is_none_or(|f| f.monitor != monitor || matches!(f.class.as_str(), "Progman" | "WorkerW"))
+}
+
+/// Windows' Remote Desktop session window (also what UDS Client opens for PoliLabs).
+fn remote_desktop(class: &str) -> bool {
+    class == "TscShellContainerClass"
 }
 
 /// Window `hwnd` still covers `monitor`.
@@ -209,7 +237,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             if s.generation != generation {
                 generation = s.generation;
                 bare_at = None;
-                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default(), covered: false, clock: false }).collect();
+                per = carry_over(std::mem::take(&mut per), &s.docks);
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
                 if std::mem::take(&mut d.revealed) {
@@ -263,6 +291,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 st.cover = 0;
             }
             st.covered = full;
+            st.remote = st.cover != 0 && foreground_info(windows::Win32::Foundation::HWND(st.cover as *mut _)).is_some_and(|f| remote_desktop(&f.class));
             // `fullscreen_reveal`, over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock
             // until the cursor leaves it, then it hides again.
             if full && reveal {
@@ -332,7 +361,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         }
         // The edge clock: a screen whose bar is slid away by auto-hide, while another screen's bar is kept away.
         for i in 0..per.len() {
-            let other = per.iter().enumerate().any(|(j, o)| j != i && o.covered);
+            let other = per.iter().enumerate().any(|(j, o)| j != i && o.covered && !o.remote);
             let want = edge_clock && other && !per[i].covered && per[i].auto.is_hidden();
             if want != per[i].clock {
                 per[i].clock = want;
@@ -374,6 +403,15 @@ mod tests {
     fn fg(class: &str, rect: RECT, zoomed: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         ForegroundInfo { class: class.into(), own_process: false, zoomed, has_caption: true, has_thick_frame: true, rect, monitor, game: false, wallpaper: false }
+    }
+
+    #[test]
+    fn a_bar_that_stays_keeps_its_hidden_state() {
+        let dock = |hwnd| Dock { hwnd, ..Dock::default() };
+        let old = vec![PerDock { full: true, clock: true, ..PerDock::new(1) }, PerDock::new(2)];
+        let per = carry_over(old, &[dock(1), dock(3)]);
+        assert!(per[0].full && !per[0].clock, "the same window: still behind the app, the clock asked for again");
+        assert!(!per[1].full && per[1].hwnd == 3, "a new window starts over");
     }
 
     #[test]

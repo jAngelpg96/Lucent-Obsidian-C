@@ -61,6 +61,7 @@ Ayudas: `--open-settings`, `--demo-toasts`, `--setup-wizard`, `--lang es`, `--th
 |---|---|
 | Esquina inferior derecha → escritorio | `lucent-app/src/corner.rs` |
 | Barra visible si no hay ventanas; ocultarla con juegos a pantalla completa | `lucent-app/src/watch.rs`, `dock.rs` (`game_fullscreen`), `lucent-core/src/win32/apps_enum.rs` |
+| «Reloj de juego»: reloj con baterías al borde de la pantalla libre (no sale por un Escritorio remoto, p. ej. PoliLabs) | `lucent-app/src/edge_clock.rs`, `watch.rs` |
 | Carpetas ancladas con desplegable | `widgets/pinned_folder.rs`, `win32/folder_view.rs` |
 | Batería de los HyperX Cloud Flight (aproximada, por voltaje) | `win32/hyperx.rs`, `widgets/devices.rs` |
 | Widgets multimedia y Spotify | `widgets/media.rs`, `widgets/act.rs`, `win32/media_smtc.rs` |

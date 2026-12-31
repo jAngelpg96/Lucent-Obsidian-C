@@ -2275,6 +2275,10 @@ impl App {
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
         let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, show_on_bare_desktop: s.show_on_bare_desktop, fullscreen_reveal: s.fullscreen_dwell_reveal, keep_others, edge_clock: s.edge_clock };
         self.watch.set_docks(docks, rules);
+        // A hidden bar draws nothing, so it would not say again where it is.
+        for (i, bar) in self.bars.iter_mut().enumerate() {
+            bar.sync_hit(i, &self.watch);
+        }
     }
 
     fn island_event(&mut self, event: WindowEvent) {
@@ -3086,9 +3090,11 @@ impl App {
                     }
                 }
                 self.sync_watch();
-                // The watcher never hides a dock whose place it does not know.
-                for (i, bar) in self.bars.iter_mut().enumerate() {
-                    bar.sync_hit(i, &self.watch);
+                // Shown just above: the watcher's auto-hide starts again from « shown ».
+                if !new.auto_hide_dock && !new.desktop_only {
+                    for i in 0..self.bars.len() {
+                        self.watch.update(i, |d| d.revealed = true);
+                    }
                 }
             }
             self.sync_bands();
