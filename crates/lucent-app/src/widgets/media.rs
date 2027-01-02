@@ -88,6 +88,14 @@ fn target_id(w: &Value) -> Option<String> {
     w.get("target").map(|t| text(t, "id").to_string()).filter(|id| !id.is_empty())
 }
 
+/// Signed in, but the last answer did not say how Spotify is set, though there is a song (or the read failed).
+fn unsettled(w: &Value, m: &Value) -> bool {
+    flag(w, "signedIn") && w.get("shuffle").is_none_or(|s| !s.is_boolean()) && (w.get("error").is_some() || !text(m, "title").is_empty())
+}
+
+/// The waits before asking again; the last one goes on.
+const RETRY_S: [f32; 4] = [3.0, 10.0, 30.0, 60.0];
+
 const WEB_BUTTON: f32 = 34.0;
 /// A row of them, with room for a name under it.
 const WEB_ROW: f32 = WEB_BUTTON + 20.0;
@@ -138,6 +146,8 @@ pub(crate) struct Media {
     web_for: Option<String>,
     /// When its Web API state was last asked for, and the flyout last drawn.
     web_at: Option<Instant>,
+    /// Reads in a row that did not say how Spotify is set (shuffle, repeat).
+    web_tries: usize,
     drawn: Option<Instant>,
     lists: bool,
     /// A switch pressed a moment ago, its new side, and when; the last reshuffle.
@@ -162,19 +172,34 @@ impl Media {
         if self.spotify { Act::Spotify(c) } else { Act::Media(c) }
     }
 
-    /// Spotify's widget, signed in: its Web API state, read again when the song changes.
+    /// Spotify's widget, signed in: its Web API state, read again when the song changes or it starts or stops, and
+    /// asked again for a while when the answer does not say how it is set: just started, Spotify's servers know no
+    /// player yet (and with Windows the network may not be up).
     fn web<'d>(&mut self, ui: &mut Ui<'d>, m: &Value) -> Option<&'d Value> {
         if !self.spotify {
             return None;
         }
         let cx = ui.cx;
-        let song = lyrics_key(text(m, "artist"), text(m, "title"));
+        let song = format!("{}\u{1f}{}", lyrics_key(text(m, "artist"), text(m, "title")), text(m, "status") == "Playing");
+        let w = cx.data.get("spotify:web");
         if self.web_for.as_ref() != Some(&song) {
             let late = self.web_for.replace(song).is_some();
+            self.web_tries = 0;
             self.web_at = Some(Instant::now());
             ui.act(Act::SpotifyWeb(SpotifyOp::Read(late)));
+        } else if unsettled(w, m) {
+            let wait = RETRY_S[self.web_tries.min(RETRY_S.len() - 1)];
+            let since = self.web_at.map_or(wait, |t| t.elapsed().as_secs_f32());
+            if since >= wait {
+                self.web_tries += 1;
+                self.web_at = Some(Instant::now());
+                ui.act(Act::SpotifyWeb(SpotifyOp::Read(false)));
+                ui.wake_in(RETRY_S[self.web_tries.min(RETRY_S.len() - 1)]);
+            } else {
+                ui.wake_in(wait - since);
+            }
         }
-        Some(cx.data.get("spotify:web")).filter(|w| flag(w, "signedIn"))
+        Some(w).filter(|w| flag(w, "signedIn"))
     }
 
     /// Small « add to the playlist » button in `b`, or the tick once the song is in it. Nothing while that is unknown.
@@ -1083,6 +1108,17 @@ mod tests {
         assert_eq!(addable(&w("Song", Value::Null), &m), None, "unknown: no button");
         assert_eq!(addable(&json!({ "track": null, "saved": false }), &m), None);
         assert_eq!((target_id(&w("Song", json!(false))).as_deref(), target_id(&json!({ "target": null }))), (Some("p"), None));
+    }
+
+    #[test]
+    fn an_answer_without_the_switches_is_asked_again() {
+        let (song, nothing) = (json!({ "title": "Song" }), json!({ "title": "" }));
+        let none = json!({ "signedIn": true, "shuffle": null });
+        assert!(unsettled(&none, &song), "no player known yet");
+        assert!(!unsettled(&none, &nothing), "Spotify closed");
+        assert!(unsettled(&json!({ "signedIn": true, "error": "offline" }), &nothing));
+        assert!(!unsettled(&json!({ "signedIn": true, "shuffle": false }), &song));
+        assert!(!unsettled(&json!({ "signedIn": false }), &song) && !unsettled(&Value::Null, &song));
     }
 
     #[test]
